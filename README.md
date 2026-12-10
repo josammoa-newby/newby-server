@@ -59,7 +59,7 @@ npm run persona:eval -- --judge --interval 3000    # 페르소나 품질 평가 
 
 ### 엔드포인트
 
-- `GET /api/health` → `{ "success": true, "data": { "status": "ok" }, "error": null }`
+- `GET /api/health` → `{ "success": true, "data": { "status": "ok", "ok": true, "db": true }, "error": null }` (DB 장애 시 503 `DB_UNAVAILABLE`)
 
 ## 폴더 구조
 

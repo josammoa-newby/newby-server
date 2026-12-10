@@ -13,6 +13,27 @@
 | 401 | UNAUTHORIZED | 토큰이 없거나 유효하지 않음 |
 | 404 | NOT_FOUND | 없는 경로 |
 | 500 | INTERNAL_ERROR | 서버 오류 |
+| 503 | DB_UNAVAILABLE | 외부 DB(Supabase) 장애. 메시지: "일시적으로 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요." 잠시 후 재시도하면 된다 (어느 API 에서든 올 수 있음) |
+
+## GET /api/health
+
+인증 없음. 서버와 DB(Supabase) 연결을 확인한다. 배포 서버가 잠들지 않게 주기 호출(GitHub Actions keepalive)에도 쓴다. 다른 사용자 데이터는 읽지 않는다 (`profiles` 에서 id 한 행을 head 로 조회).
+
+**200**
+
+```json
+{ "success": true, "data": { "status": "ok", "ok": true, "db": true }, "error": null }
+```
+
+**503** (DB 가 응답하지 않을 때)
+
+```json
+{
+  "success": false,
+  "data": { "ok": false, "db": false },
+  "error": { "code": "DB_UNAVAILABLE", "message": "일시적으로 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요." }
+}
+```
 
 ## GET /api/auth/check-username
 
