@@ -1,7 +1,8 @@
 import * as statsRepository from '../repositories/statsRepository.js';
 import type { StatsRow } from '../repositories/statsRepository.js';
-import { kstDate, levelFor, nextStreak, visibleStreak } from './progress.js';
+import { kstDate, levelFor, nextStreak } from './progress.js';
 import type { LevelInfo } from './progress.js';
+import { toStats } from './statsView.js';
 
 export interface Stats extends LevelInfo {
   xp: number;
@@ -22,15 +23,6 @@ export const XP_REWARD = {
 } as const;
 
 const EMPTY: StatsRow = { xp: 0, level: 1, streak: 0, last_active_date: null };
-
-function toStats(row: StatsRow, now: Date): Stats {
-  return {
-    xp: row.xp,
-    ...levelFor(row.xp),
-    streak: visibleStreak(row, now),
-    lastActiveDate: row.last_active_date,
-  };
-}
 
 export async function getStats(userId: string, now = new Date()): Promise<Stats> {
   const row = (await statsRepository.findByUser(userId)) ?? EMPTY;
