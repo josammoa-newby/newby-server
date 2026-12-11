@@ -127,13 +127,68 @@ export async function deleteOwned(userId: string, id: string): Promise<boolean> 
   return (data?.length ?? 0) > 0;
 }
 
-// 그 날짜에 쓴 내 일기 수 (하루 첫 일기에만 경험치를 주려고 쓴다)
-export async function countByDate(userId: string, date: string): Promise<number> {
-  const { count, error } = await supabase
-    .from('diaries')
-    .select('id', { count: 'exact', head: true })
-    .eq('user_id', userId)
-    .eq('date', date);
+// XP 가 걸린 쓰기는 Postgres 함수(supabase/007_diary_xp_functions.sql)가 한 트랜잭션으로 처리한다.
+// 에러는 가공하지 않고 그대로 던진다. (외부 장애 분류는 errorHandler 가 맡는다)
+
+// 함수가 돌려주는 user_stats 변화. xp_before/xp_after 는 경험치, 나머지는 반영 뒤의 값이다.
+export interface StatsSnapshot {
+  xp_before: number;
+  xp_after: number;
+  streak: number;
+  last_active_date: string | null;
+}
+
+export interface CreateDiaryResult extends StatsSnapshot {
+  diary: DiaryRow;
+  awarded: boolean;
+}
+
+export interface DeleteDiaryResult extends StatsSnapshot {
+  deleted: boolean;
+  revoked: number;
+}
+
+export interface MoveDiaryResult extends StatsSnapshot {
+  diary: DiaryRow;
+  awarded: boolean;
+  revoked: number;
+}
+
+function rpcResult<T>(data: unknown): T {
+  if (typeof data !== 'object' || data === null) throw new Error('Diary RPC returned no result');
+  return data as T;
+}
+
+export async function createWithXp(diary: NewDiary): Promise<CreateDiaryResult> {
+  const { data, error } = await supabase.rpc('create_diary', {
+    p_user_id: diary.userId,
+    p_date: diary.date,
+    p_content: diary.content,
+    p_mood: diary.mood,
+    p_source: diary.source,
+    p_message_id: diary.messageId,
+  });
   if (error) throw error;
-  return count ?? 0;
+  return rpcResult<CreateDiaryResult>(data);
+}
+
+export async function deleteWithXp(userId: string, id: string): Promise<DeleteDiaryResult> {
+  const { data, error } = await supabase.rpc('delete_diary', { p_user_id: userId, p_id: id });
+  if (error) throw error;
+  return rpcResult<DeleteDiaryResult>(data);
+}
+
+// 날짜가 바뀌는 수정. 내 일기가 없으면 null.
+export async function moveDateWithXp(
+  userId: string,
+  id: string,
+  columns: DiaryColumns,
+): Promise<MoveDiaryResult | null> {
+  const { data, error } = await supabase.rpc('move_diary_date', {
+    p_user_id: userId,
+    p_id: id,
+    p_patch: columns,
+  });
+  if (error) throw error;
+  return data === null ? null : rpcResult<MoveDiaryResult>(data);
 }

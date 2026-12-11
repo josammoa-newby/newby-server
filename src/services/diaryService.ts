@@ -1,10 +1,11 @@
 import { AppError } from '../lib/AppError.js';
 import * as diaryRepository from '../repositories/diaryRepository.js';
 import type { DiaryRow } from '../repositories/diaryRepository.js';
-import { buildPatchColumns, toAnalysis } from './diaryAnalysis.js';
+import { toAnalysis } from './diaryAnalysis.js';
 import type { DiaryAnalysis } from './diaryAnalysis.js';
 import type { DiaryCreateInput, DiaryListQuery, DiaryPatchInput } from './diaryValidation.js';
-import * as statsService from './statsService.js';
+import * as diaryFlow from './diaryFlow.js';
+import type { DiaryFlowDeps } from './diaryFlow.js';
 import type { AwardResult } from './statsService.js';
 
 export interface Diary {
@@ -39,16 +40,23 @@ function notFound(): never {
 }
 
 export interface DiaryCreated extends Diary {
-  // 그날 첫 일기면 경험치 지급 결과, 아니면 null
+  // 오늘 날짜의 그날 첫 일기(경험치를 아직 못 받은 날)면 경험치 지급 결과, 아니면 null
   reward: AwardResult | null;
 }
 
+// 실제 DB 를 연결한다. 규칙 흐름은 diaryFlow.ts (목으로 테스트), 경험치 처리는 Postgres 함수.
+const deps: DiaryFlowDeps = {
+  createWithXp: diaryRepository.createWithXp,
+  deleteWithXp: diaryRepository.deleteWithXp,
+  moveDateWithXp: diaryRepository.moveDateWithXp,
+  findOwned: diaryRepository.findOwned,
+  updateOwned: diaryRepository.updateOwned,
+  now: () => new Date(),
+};
+
 export async function create(userId: string, input: DiaryCreateInput): Promise<DiaryCreated> {
-  const diary = toDiary(await diaryRepository.insert({ userId, ...input }));
-  // 하루 첫 일기에만 경험치를 준다. (여러 번 써서 경험치를 쌓을 수 없게)
-  const isFirstOfDay = (await diaryRepository.countByDate(userId, diary.date)) === 1;
-  const reward = isFirstOfDay ? await statsService.addXp(userId, statsService.XP_REWARD.diary) : null;
-  return { ...diary, reward };
+  const { row, reward } = await diaryFlow.createDiary(userId, input, deps);
+  return { ...toDiary(row), reward };
 }
 
 export async function list(userId: string, query: DiaryListQuery): Promise<Diary[]> {
@@ -62,19 +70,9 @@ export async function get(userId: string, id: string): Promise<Diary> {
 }
 
 export async function update(userId: string, id: string, patch: DiaryPatchInput): Promise<Diary> {
-  const current = await diaryRepository.findOwned(userId, id);
-  if (!current) notFound();
-  // content 또는 mood 가 실제로 바뀌면 분석을 비워서 오래된 분석이 남지 않게 한다.
-  const row = await diaryRepository.updateOwned(userId, id, buildPatchColumns(current, patch));
-  if (!row) notFound();
-  return toDiary(row);
+  return toDiary(await diaryFlow.updateDiary(userId, id, patch, deps));
 }
 
 export async function remove(userId: string, id: string): Promise<void> {
-  const row = await diaryRepository.findOwned(userId, id);
-  if (!row || !(await diaryRepository.deleteOwned(userId, id))) notFound();
-  // 그날 일기가 하나도 안 남으면 첫 일기 경험치를 되돌린다. (삭제 후 다시 써서 경험치를 쌓을 수 없게)
-  if ((await diaryRepository.countByDate(userId, row.date)) === 0) {
-    await statsService.addXp(userId, -statsService.XP_REWARD.diary);
-  }
+  await diaryFlow.removeDiary(userId, id, deps);
 }
