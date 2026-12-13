@@ -1,0 +1,593 @@
+import assert from 'node:assert/strict';
+import { describe, it, mock } from 'node:test';
+import {
+  buildPollContent,
+  CALL_TIMEOUT_MS,
+  generatePoll,
+  parsePoll,
+  pickTopicSeed,
+  TOPIC_SEEDS,
+  TOTAL_TIMEOUT_MS,
+} from '../ai/dailyPoll.js';
+import type { PollContent } from '../ai/dailyPoll.js';
+import type { OpenAiClient } from '../ai/openai.js';
+import { AppError } from '../lib/AppError.js';
+import { FALLBACK_POLLS } from './pollFallback.js';
+import { createPollFlow } from './pollFlow.js';
+import type { PollDeps } from './pollFlow.js';
+import { validateVote } from './pollValidation.js';
+import { addDays, buildPollView, kstDate, percentages, pickFallback } from './pollView.js';
+import type { PollChoice, PollRecord } from './pollView.js';
+
+const GOOD: PollContent = { question: '점심은 어디서 먹을까요?', optionA: '구내식당', optionB: '밖에서 외식' };
+
+function makeDeps(overrides: Partial<PollDeps> = {}, startAt = '2026-12-14T03:00:00Z') {
+  const state = {
+    polls: [] as PollRecord[],
+    votes: new Map<string, PollChoice>(),
+    generateCalls: 0,
+    inserts: 0,
+    warns: [] as string[],
+    nowIso: startAt,
+  };
+  const deps: PollDeps = {
+    findByDate: async (date) => state.polls.find((p) => p.pollDate === date) ?? null,
+    listRecentQuestions: async (from, before) =>
+      state.polls.filter((p) => p.pollDate >= from && p.pollDate < before).map((p) => p.question),
+    insertIfAbsent: async (poll) => {
+      state.inserts += 1;
+      if (state.polls.some((p) => p.pollDate === poll.pollDate)) return;
+      state.polls.push({ id: `poll-${state.polls.length + 1}`, ...poll });
+    },
+    generate: async () => {
+      state.generateCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return GOOD;
+    },
+    findVote: async (pollId, userId) => state.votes.get(`${pollId}:${userId}`) ?? null,
+    upsertVote: async (pollId, userId, choice) => {
+      state.votes.set(`${pollId}:${userId}`, choice);
+    },
+    countVotes: async (pollId) => {
+      const counts = { a: 0, b: 0 };
+      for (const [key, choice] of state.votes) if (key.startsWith(`${pollId}:`)) counts[choice] += 1;
+      return counts;
+    },
+    now: () => new Date(state.nowIso),
+    warn: (m) => state.warns.push(m),
+    ...overrides,
+  };
+  return { state, deps };
+}
+
+describe('KST 날짜', () => {
+  it('UTC 14:59:59 는 같은 날, 15:00:00 은 다음 날', () => {
+    assert.equal(kstDate(new Date('2026-12-14T14:59:59Z')), '2026-12-14');
+    assert.equal(kstDate(new Date('2026-12-14T15:00:00Z')), '2026-12-15');
+    assert.equal(kstDate(new Date('2026-12-14T00:00:00Z')), '2026-12-14');
+    assert.equal(kstDate(new Date('2026-12-31T15:00:00Z')), '2027-01-01');
+  });
+
+  it('자정 경계: 요청 시점의 KST 오늘 질문에만 투표가 들어간다', async () => {
+    const { state, deps } = makeDeps({}, '2026-12-14T14:59:59Z');
+    const flow = createPollFlow(deps);
+    const before = await flow.vote('u1', 'a');
+    assert.equal(before.date, '2026-12-14');
+    state.nowIso = '2026-12-14T15:00:00Z';
+    const after = await flow.getToday('u1');
+    assert.equal(after.date, '2026-12-15');
+    assert.notEqual(after.id, before.id);
+    assert.equal(after.myChoice, null);
+    assert.equal(after.results, null);
+  });
+});
+
+describe('생성', () => {
+  it('같은 날짜 동시 호출은 LLM 과 INSERT 를 한 번만 한다 (single-flight)', async () => {
+    const { state, deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    const views = await Promise.all(['u1', 'u2', 'u3', 'u4', 'u5'].map((u) => flow.getToday(u)));
+    assert.equal(state.generateCalls, 1);
+    assert.equal(state.inserts, 1);
+    assert.equal(new Set(views.map((v) => v.id)).size, 1);
+    // 이미 있으면 다시 만들지 않는다
+    await flow.getToday('u1');
+    assert.equal(state.generateCalls, 1);
+  });
+
+  it('GET 과 PUT 이 동시에 와도 한 번만 만든다', async () => {
+    const { state, deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    await Promise.all([flow.getToday('u1'), flow.vote('u2', 'a'), flow.vote('u3', 'b')]);
+    assert.equal(state.generateCalls, 1);
+  });
+
+  it('생성이 실패하면 single-flight 가 풀려 다음 요청이 다시 시도한다', async () => {
+    let fail = true;
+    const { state, deps } = makeDeps();
+    const original = deps.findByDate;
+    deps.findByDate = async (date) => {
+      if (fail) throw new Error('db down');
+      return original(date);
+    };
+    const flow = createPollFlow(deps);
+    await assert.rejects(() => flow.getToday('u1'));
+    fail = false;
+    const view = await flow.getToday('u1');
+    assert.equal(view.question, GOOD.question);
+    assert.equal(state.generateCalls, 1);
+  });
+
+  it('LLM 이 null 을 주면 예비 질문(fallback)을 저장하고 500 을 내지 않는다', async () => {
+    const { state, deps } = makeDeps({ generate: async () => null });
+    const view = await createPollFlow(deps).getToday('u1');
+    assert.equal(state.polls[0].source, 'fallback');
+    assert.ok(FALLBACK_POLLS.some((p) => p.question === view.question));
+    assert.equal(state.warns.length, 1);
+  });
+
+  it('LLM 질문은 source=llm 으로 저장한다', async () => {
+    const { state, deps } = makeDeps();
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(state.polls[0].source, 'llm');
+  });
+
+  it('다른 인스턴스가 먼저 저장했으면 그 질문을 쓴다 (on conflict do nothing 후 재조회)', async () => {
+    const { state, deps } = makeDeps();
+    const insert = deps.insertIfAbsent;
+    deps.insertIfAbsent = async (poll) => {
+      state.polls.push({ id: 'other', pollDate: poll.pollDate, question: '먼저 저장된 질문', optionA: 'x', optionB: 'y', source: 'llm' });
+      await insert(poll);
+    };
+    const view = await createPollFlow(deps).getToday('u1');
+    assert.equal(view.id, 'other');
+    assert.equal(view.question, '먼저 저장된 질문');
+  });
+
+  it('저장 후 재조회에도 없으면 503 DB_UNAVAILABLE', async () => {
+    const { deps } = makeDeps({ insertIfAbsent: async () => {} });
+    await assert.rejects(
+      () => createPollFlow(deps).getToday('u1'),
+      (err) => err instanceof AppError && err.status === 503 && err.code === 'DB_UNAVAILABLE',
+    );
+  });
+
+  it('최근 14일 질문을 LLM 에 넘긴다 (오늘 이후와 14일 밖은 제외)', async () => {
+    const { state, deps } = makeDeps();
+    for (const [i, date] of ['2026-11-29', '2026-11-30', '2026-12-13'].entries()) {
+      state.polls.push({ id: `p${i}`, pollDate: date, question: `질문 ${date}`, optionA: 'a', optionB: 'b', source: 'llm' });
+    }
+    let seen: string[] = [];
+    deps.generate = async (recent) => {
+      seen = recent;
+      return GOOD;
+    };
+    await createPollFlow(deps).getToday('u1');
+    assert.deepEqual(seen.sort(), ['질문 2026-11-30', '질문 2026-12-13']);
+  });
+});
+
+function clientReturning(...answers: (string | Error | 'hang')[]): { client: OpenAiClient; calls: () => number } {
+  let calls = 0;
+  const client: OpenAiClient = {
+    async generateJson() {
+      const answer = answers[Math.min(calls, answers.length - 1)];
+      calls += 1;
+      if (answer === 'hang') return new Promise<string>(() => {});
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  };
+  return { client, calls: () => calls };
+}
+
+const goodJson = JSON.stringify(GOOD);
+
+describe('LLM 호출 (generatePoll)', () => {
+  it('형식 오류 뒤 정상 응답이면 재시도로 성공한다', async () => {
+    const { client, calls } = clientReturning('not json', goodJson);
+    const result = await generatePoll([], () => client);
+    assert.deepEqual(result, GOOD);
+    assert.equal(calls(), 2);
+  });
+
+  it('형식 오류가 계속되면 처음 + 재시도 2회 = 3번 호출 후 null', async () => {
+    const { client, calls } = clientReturning('not json');
+    assert.equal(await generatePoll([], () => client), null);
+    assert.equal(calls(), 3);
+  });
+
+  it('예외가 나도 재시도하고, 끝내 실패하면 null (던지지 않음)', async () => {
+    const { client, calls } = clientReturning(new Error('boom'));
+    assert.equal(await generatePoll([], () => client), null);
+    assert.equal(calls(), 3);
+  });
+
+  it('클라이언트 생성 실패(키 없음)도 null', async () => {
+    const result = await generatePoll([], () => {
+      throw new AppError(500, 'AI_NOT_CONFIGURED', 'x');
+    });
+    assert.equal(result, null);
+  });
+
+  it('응답이 멈추면 타임아웃 후 null', async () => {
+    const { client, calls } = clientReturning('hang');
+    const started = Date.now();
+    const result = await generatePoll([], () => client, { callTimeoutMs: 20, totalTimeoutMs: 1000 });
+    assert.equal(result, null);
+    assert.equal(calls(), 3);
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it('타임아웃 뒤 정상 응답이면 성공한다', async () => {
+    const { client } = clientReturning('hang', goodJson);
+    assert.deepEqual(await generatePoll([], () => client, { callTimeoutMs: 20 }), GOOD);
+  });
+
+  it('전체 시간을 넘기면 더 호출하지 않는다', async () => {
+    const { client, calls } = clientReturning('not json');
+    let t = 0;
+    const result = await generatePoll([], () => client, { totalTimeoutMs: 100, now: () => (t += 60) });
+    assert.equal(result, null);
+    assert.ok(calls() < 3);
+  });
+
+  it('최근 질문과 같은 질문이 나오면(공백, 대소문자 무시) 재시도한다', async () => {
+    const dup = JSON.stringify({ ...GOOD, question: '점심은  어디서 먹을까요?' });
+    const fresh = JSON.stringify({ question: '회의는 어떤 방식이 좋아요?', optionA: '대면', optionB: '화상' });
+    const { client, calls } = clientReturning(dup, fresh);
+    const result = await generatePoll([GOOD.question], () => client);
+    assert.equal(result?.question, '회의는 어떤 방식이 좋아요?');
+    assert.equal(calls(), 2);
+  });
+
+  it('최근 질문을 프롬프트에 넣고, 요청에는 스키마와 low effort 모델 설정을 쓴다', async () => {
+    let params: Parameters<OpenAiClient['generateJson']>[0] | undefined;
+    const client: OpenAiClient = {
+      async generateJson(p) {
+        params = p;
+        return goodJson;
+      },
+    };
+    await generatePoll(['어제 질문입니다'], () => client);
+    assert.ok(params);
+    assert.match(params.messages[0].text, /어제 질문입니다/);
+    assert.equal(params.schemaName, 'daily_poll');
+    assert.equal(params.reasoningEffort, 'low');
+  });
+});
+
+describe('시간 제한 (가짜 시계)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  it('기본값: 호출 6초, 전체 10초', () => {
+    assert.equal(CALL_TIMEOUT_MS, 6_000);
+    assert.equal(TOTAL_TIMEOUT_MS, 10_000);
+  });
+
+  it('첫 호출이 6초 넘게 지연 → 남은 4초로 재시도 → 그래도 실패 → null (전체 10초 이내)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let clock = 0;
+    const timeouts: number[] = [];
+    const client: OpenAiClient = {
+      async generateJson(params) {
+        timeouts.push(params.timeoutMs);
+        return new Promise<string>(() => {});
+      },
+    };
+    let result: PollContent | null | undefined;
+    const run = generatePoll([], () => client, { now: () => clock }).then((r) => {
+      result = r;
+    });
+    await flush();
+    assert.deepEqual(timeouts, [6_000]);
+    clock += 6_000;
+    t.mock.timers.tick(6_000);
+    await flush();
+    assert.deepEqual(timeouts, [6_000, 4_000], '재시도는 남은 시간(4초)만 쓴다');
+    clock += 4_000;
+    t.mock.timers.tick(4_000);
+    await flush();
+    await run;
+    assert.equal(result, null);
+    assert.equal(timeouts.length, 2, '남은 시간이 없으면 더 호출하지 않는다');
+    assert.ok(clock <= TOTAL_TIMEOUT_MS);
+  });
+
+  it('첫 호출이 6초 넘게 지연돼도 재시도가 4초 안에 성공하면 그 결과를 쓴다', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let clock = 0;
+    let calls = 0;
+    const client: OpenAiClient = {
+      async generateJson() {
+        calls += 1;
+        if (calls === 1) return new Promise<string>(() => {});
+        return goodJson;
+      },
+    };
+    let result: PollContent | null | undefined;
+    const run = generatePoll([], () => client, { now: () => clock }).then((r) => {
+      result = r;
+    });
+    await flush();
+    clock += 6_000;
+    t.mock.timers.tick(6_000);
+    await flush();
+    await run;
+    assert.deepEqual(result, GOOD);
+    assert.equal(calls, 2);
+  });
+
+  it('호출이 빨리 실패해도 총 시간은 10초를 넘기지 않는다 (남은 시간이 0 이하면 호출 중단)', async () => {
+    let clock = 0;
+    let calls = 0;
+    const client: OpenAiClient = {
+      async generateJson() {
+        calls += 1;
+        clock += 5_000;
+        throw new Error('boom');
+      },
+    };
+    assert.equal(await generatePoll([], () => client, { now: () => clock }), null);
+    assert.equal(calls, 2);
+    assert.ok(clock <= TOTAL_TIMEOUT_MS);
+  });
+
+  it('타임아웃으로 fallback 이 되면 flow 는 예비 질문을 저장한다', async () => {
+    const { state, deps } = makeDeps({ generate: async () => null });
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(state.polls[0].source, 'fallback');
+  });
+});
+
+describe('주제 씨앗', () => {
+  it('12개 이상이고 서로 다르며 모두 짧은 상수 문자열이다', () => {
+    assert.ok(TOPIC_SEEDS.length >= 12);
+    assert.equal(new Set(TOPIC_SEEDS).size, TOPIC_SEEDS.length);
+    for (const seed of TOPIC_SEEDS) assert.ok(seed.length > 0 && seed.length <= 40 && !/[\u0000-\u001f]/.test(seed));
+  });
+
+  it('같은 날짜는 항상 같은 씨앗', () => {
+    for (const date of ['2026-12-14', '2027-01-01', '2026-02-28']) assert.equal(pickTopicSeed(date), pickTopicSeed(date));
+  });
+
+  it('연속 12일(그 이상)은 모두 다른 씨앗', () => {
+    for (const start of ['2026-12-14', '2026-12-31', '2027-02-20']) {
+      const picked = Array.from({ length: TOPIC_SEEDS.length }, (_, i) => pickTopicSeed(addDays(start, i)));
+      assert.equal(new Set(picked).size, TOPIC_SEEDS.length, start);
+      assert.equal(new Set(picked.slice(0, 12)).size, 12);
+    }
+  });
+
+  it('프롬프트에 오늘의 주제 방향이 들어가고, 씨앗이 없으면 줄 자체가 없다', () => {
+    const seed = pickTopicSeed('2026-12-14');
+    assert.match(buildPollContent(['어제 질문'], seed), new RegExp(`^오늘의 주제 방향: ${seed.replace(/[()]/g, '\\$&')}\n`));
+    assert.ok(!buildPollContent(['어제 질문']).includes('오늘의 주제 방향'));
+  });
+
+  it('generatePoll 이 LLM 요청 본문에 씨앗과 최근 질문을 함께 넣는다', async () => {
+    let text = '';
+    let instructions = '';
+    const client: OpenAiClient = {
+      async generateJson(p) {
+        text = p.messages[0].text;
+        instructions = p.instructions;
+        return goodJson;
+      },
+    };
+    await generatePoll(['어제 질문입니다'], () => client, { topic: pickTopicSeed('2026-12-14') });
+    assert.ok(text.includes(`오늘의 주제 방향: ${pickTopicSeed('2026-12-14')}`));
+    assert.ok(text.includes('어제 질문입니다'));
+    for (const word of ['정치', '종교', '성별', '외모', '실존 인물']) assert.ok(instructions.includes(word), word);
+  });
+
+  it('flow 가 LLM 호출에 오늘 날짜를 넘긴다', async () => {
+    const { deps } = makeDeps();
+    let seen = '';
+    deps.generate = async (_recent, date) => {
+      seen = date;
+      return GOOD;
+    };
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(seen, '2026-12-14');
+  });
+});
+
+describe('LLM 응답 검증 (parsePoll)', () => {
+  const make = (o: Partial<Record<string, unknown>>) => JSON.stringify({ ...GOOD, ...o });
+
+  it('정상 값은 앞뒤 공백을 제거해 돌려준다', () => {
+    assert.deepEqual(parsePoll(make({ question: ' 질문? ' })), { ...GOOD, question: '질문?' });
+  });
+
+  it('길이 경계: 질문 80자, 선택지 30자까지', () => {
+    assert.ok(parsePoll(make({ question: '가'.repeat(80) })));
+    assert.equal(parsePoll(make({ question: '가'.repeat(81) })), null);
+    assert.ok(parsePoll(make({ optionA: '나'.repeat(30) })));
+    assert.equal(parsePoll(make({ optionA: '나'.repeat(31) })), null);
+    assert.equal(parsePoll(make({ question: '   ' })), null);
+  });
+
+  it('제어문자(개행, 탭)가 있으면 거부', () => {
+    assert.equal(parsePoll(make({ question: '두 줄\n질문' })), null);
+    assert.equal(parsePoll(make({ optionB: '탭\t선택' })), null);
+  });
+
+  it('두 선택지가 같으면(공백, 대소문자 무시) 거부', () => {
+    assert.equal(parsePoll(make({ optionA: 'Yes', optionB: ' yes ' })), null);
+    assert.equal(parsePoll(make({ optionA: '가 나', optionB: '가나' })), null);
+  });
+
+  it('필드 누락, 문자열이 아닌 값, 배열, JSON 아님은 거부', () => {
+    assert.equal(parsePoll(JSON.stringify({ question: 'q', optionA: 'a' })), null);
+    assert.equal(parsePoll(make({ optionA: 1 })), null);
+    assert.equal(parsePoll('[]'), null);
+    assert.equal(parsePoll('null'), null);
+    assert.equal(parsePoll(''), null);
+  });
+});
+
+describe('예비 질문', () => {
+  it('20개 이상이고 모두 길이·제어문자 규칙을 지키며 서로 다르다', () => {
+    assert.ok(FALLBACK_POLLS.length >= 20);
+    const questions = new Set<string>();
+    for (const p of FALLBACK_POLLS) {
+      assert.ok(parsePoll(JSON.stringify(p)), p.question);
+      questions.add(p.question);
+    }
+    assert.equal(questions.size, FALLBACK_POLLS.length);
+  });
+
+  it('최근 14일에 쓴 것은 피해서 고른다 (같은 날짜는 같은 결과)', () => {
+    const date = '2026-12-14';
+    const first = pickFallback(date, []);
+    assert.deepEqual(pickFallback(date, []), first);
+    const second = pickFallback(date, [first.question]);
+    assert.notEqual(second.question, first.question);
+  });
+
+  it('최근 14개를 모두 쓴 상태에서도 그 14개를 피한다', () => {
+    for (let d = 0; d < FALLBACK_POLLS.length; d += 1) {
+      const date = addDays('2026-12-01', d);
+      const recent = Array.from({ length: 14 }, (_, i) => pickFallback(addDays(date, -(i + 1)), []).question);
+      const picked = pickFallback(date, recent);
+      assert.ok(!recent.includes(picked.question), date);
+    }
+  });
+
+  it('fallback 으로 연속된 날을 채워도 14일 안에 중복이 없다', async () => {
+    const { state, deps } = makeDeps({ generate: async () => null });
+    const flow = createPollFlow(deps);
+    const seen: string[] = [];
+    for (let d = 0; d < 40; d += 1) {
+      state.nowIso = `${addDays('2026-12-14', d)}T03:00:00Z`;
+      seen.push((await flow.getToday('u1')).question);
+      const recent = seen.slice(-15, -1);
+      assert.ok(!recent.includes(seen[seen.length - 1]), `day ${d}`);
+    }
+  });
+});
+
+describe('결과 계산', () => {
+  it('percent: 0표, 1:0, 1:2, 합계 100', () => {
+    assert.deepEqual(percentages({ a: 0, b: 0 }), { a: 0, b: 0 });
+    assert.deepEqual(percentages({ a: 1, b: 0 }), { a: 100, b: 0 });
+    assert.deepEqual(percentages({ a: 1, b: 2 }), { a: 33, b: 67 });
+    assert.deepEqual(percentages({ a: 2, b: 1 }), { a: 67, b: 33 });
+    assert.deepEqual(percentages({ a: 1, b: 1 }), { a: 50, b: 50 });
+    for (let a = 0; a < 30; a += 1) for (let b = 0; b < 30; b += 1) {
+      if (a + b === 0) continue;
+      const p = percentages({ a, b });
+      assert.equal(p.a + p.b, 100);
+    }
+  });
+
+  it('투표 전에는 results 가 null 이고 totalVotes 는 항상 있다', () => {
+    const poll: PollRecord = { id: 'p', pollDate: '2026-12-14', question: 'q', optionA: 'A', optionB: 'B', source: 'llm' };
+    const none = buildPollView(poll, null, { a: 3, b: 1 });
+    assert.equal(none.results, null);
+    assert.equal(none.totalVotes, 4);
+    assert.deepEqual(none.options, [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }]);
+    const voted = buildPollView(poll, 'a', { a: 3, b: 1 });
+    assert.deepEqual(voted.results, { a: { count: 3, percent: 75 }, b: { count: 1, percent: 25 } });
+    assert.equal(voted.myChoice, 'a');
+  });
+});
+
+describe('투표', () => {
+  it('투표 전 GET 은 results null, 투표 후에는 포함', async () => {
+    const { deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    const before = await flow.getToday('u1');
+    assert.equal(before.myChoice, null);
+    assert.equal(before.results, null);
+    assert.equal(before.totalVotes, 0);
+    assert.deepEqual(Object.keys(before).sort(), ['date', 'id', 'myChoice', 'options', 'question', 'results', 'totalVotes']);
+
+    const after = await flow.vote('u1', 'a');
+    assert.equal(after.myChoice, 'a');
+    assert.deepEqual(after.results, { a: { count: 1, percent: 100 }, b: { count: 0, percent: 0 } });
+    assert.deepEqual((await flow.getToday('u1')).results, after.results);
+  });
+
+  it('다른 사용자가 투표해도 내가 투표하기 전에는 결과가 보이지 않는다', async () => {
+    const { deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    await flow.vote('u1', 'a');
+    const other = await flow.getToday('u2');
+    assert.equal(other.results, null);
+    assert.equal(other.totalVotes, 1);
+    assert.equal(other.myChoice, null);
+  });
+
+  it('투표 변경 시 카운트가 a 에서 b 로 이동한다', async () => {
+    const { deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    await flow.vote('u1', 'a');
+    await flow.vote('u2', 'a');
+    const moved = await flow.vote('u1', 'b');
+    assert.equal(moved.myChoice, 'b');
+    assert.deepEqual(moved.results, { a: { count: 1, percent: 50 }, b: { count: 1, percent: 50 } });
+    assert.equal(moved.totalVotes, 2);
+  });
+
+  it('같은 값으로 다시 투표해도 결과가 같고 쓰기를 하지 않는다 (멱등)', async () => {
+    const { deps } = makeDeps();
+    let writes = 0;
+    const upsert = deps.upsertVote;
+    deps.upsertVote = async (...args) => {
+      writes += 1;
+      await upsert(...args);
+    };
+    const flow = createPollFlow(deps);
+    const first = await flow.vote('u1', 'b');
+    const second = await flow.vote('u1', 'b');
+    assert.deepEqual(second, first);
+    assert.equal(writes, 1);
+  });
+
+  it('질문이 없는 상태에서 PUT 하면 먼저 생성한 뒤 투표한다', async () => {
+    const { state, deps } = makeDeps();
+    const view = await createPollFlow(deps).vote('u1', 'a');
+    assert.equal(state.polls.length, 1);
+    assert.equal(view.results?.a.count, 1);
+  });
+
+  it('응답에 다른 사용자 정보가 없다', async () => {
+    const { deps } = makeDeps();
+    const flow = createPollFlow(deps);
+    await flow.vote('someone-else-id', 'a');
+    const json = JSON.stringify(await flow.vote('u1', 'b'));
+    assert.ok(!json.includes('someone-else-id'));
+    assert.ok(!json.includes('"u1"'));
+  });
+});
+
+describe('validateVote', () => {
+  const rejects = (body: unknown) =>
+    assert.throws(
+      () => validateVote(body),
+      (err) => err instanceof AppError && err.status === 400 && err.code === 'VALIDATION_ERROR',
+    );
+
+  it("'a' 와 'b' 는 통과", () => {
+    assert.equal(validateVote({ choice: 'a' }), 'a');
+    assert.equal(validateVote({ choice: 'b' }), 'b');
+  });
+
+  it('잘못된 값은 400', () => {
+    for (const choice of ['c', 'A', '', ' a', 1, null, true, ['a'], { a: 1 }, undefined]) rejects({ choice });
+  });
+
+  it('추가 필드와 본문 형식 오류는 400', () => {
+    rejects({ choice: 'a', extra: 1 });
+    rejects({ choice: 'a', pollId: 'x' });
+    rejects({});
+    rejects(undefined);
+    rejects(null);
+    rejects('a');
+    rejects(['a']);
+  });
+});
