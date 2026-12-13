@@ -4,11 +4,16 @@ import {
   buildPollContent,
   CALL_TIMEOUT_MS,
   generatePoll,
+  getPollSchema,
+  OPTION_A_TEXT,
+  OPTION_B_TEXT,
   parsePoll,
   pickTopicSeed,
   TOPIC_SEEDS,
   TOTAL_TIMEOUT_MS,
+  validateQuestion,
 } from '../ai/dailyPoll.js';
+import { findStrictViolations } from '../ai/strictSchema.js';
 import type { PollContent } from '../ai/dailyPoll.js';
 import type { OpenAiClient } from '../ai/openai.js';
 import { AppError } from '../lib/AppError.js';
@@ -19,7 +24,7 @@ import { validateVote } from './pollValidation.js';
 import { addDays, buildPollView, kstDate, percentages, pickFallback } from './pollView.js';
 import type { PollChoice, PollRecord } from './pollView.js';
 
-const GOOD: PollContent = { question: '점심은 어디서 먹을까요?', optionA: '구내식당', optionB: '밖에서 외식' };
+const GOOD: PollContent = { question: '점심은 동료와 함께 먹는 게 편하다?' };
 
 function makeDeps(overrides: Partial<PollDeps> = {}, startAt = '2026-12-14T03:00:00Z') {
   const state = {
@@ -233,11 +238,11 @@ describe('LLM 호출 (generatePoll)', () => {
   });
 
   it('최근 질문과 같은 질문이 나오면(공백, 대소문자 무시) 재시도한다', async () => {
-    const dup = JSON.stringify({ ...GOOD, question: '점심은  어디서 먹을까요?' });
-    const fresh = JSON.stringify({ question: '회의는 어떤 방식이 좋아요?', optionA: '대면', optionB: '화상' });
+    const dup = JSON.stringify({ question: '점심은  동료와 함께 먹는 게 편하다?' });
+    const fresh = JSON.stringify({ question: '회의에서 내 의견을 먼저 말하는 편이다?' });
     const { client, calls } = clientReturning(dup, fresh);
     const result = await generatePoll([GOOD.question], () => client);
-    assert.equal(result?.question, '회의는 어떤 방식이 좋아요?');
+    assert.equal(result?.question, '회의에서 내 의견을 먼저 말하는 편이다?');
     assert.equal(calls(), 2);
   });
 
@@ -395,45 +400,122 @@ describe('주제 씨앗', () => {
   });
 });
 
-describe('LLM 응답 검증 (parsePoll)', () => {
+describe('LLM 응답 검증 (parsePoll, validateQuestion)', () => {
   const make = (o: Partial<Record<string, unknown>>) => JSON.stringify({ ...GOOD, ...o });
 
-  it('정상 값은 앞뒤 공백을 제거해 돌려준다', () => {
-    assert.deepEqual(parsePoll(make({ question: ' 질문? ' })), { ...GOOD, question: '질문?' });
+  it('스키마는 question 하나뿐이다 (strict 규칙 통과)', () => {
+    const schema = getPollSchema();
+    assert.deepEqual(Object.keys(schema.properties), ['question']);
+    assert.deepEqual(schema.required, ['question']);
+    assert.deepEqual(findStrictViolations(schema), []);
   });
 
-  it('길이 경계: 질문 80자, 선택지 30자까지', () => {
-    assert.ok(parsePoll(make({ question: '가'.repeat(80) })));
-    assert.equal(parsePoll(make({ question: '가'.repeat(81) })), null);
-    assert.ok(parsePoll(make({ optionA: '나'.repeat(30) })));
-    assert.equal(parsePoll(make({ optionA: '나'.repeat(31) })), null);
+  it('선택지 상수는 그렇다(O), 아니다(X)', () => {
+    assert.equal(OPTION_A_TEXT, '그렇다');
+    assert.equal(OPTION_B_TEXT, '아니다');
+  });
+
+  it('정상 값은 앞뒤 공백을 제거해 돌려준다', () => {
+    assert.deepEqual(parsePoll(make({ question: ' 퇴근 직전 받은 업무는 바로 끝내야 한다? ' })), { question: '퇴근 직전 받은 업무는 바로 끝내야 한다?' });
+  });
+
+  it('응답에 선택지 필드가 섞여 있어도 질문만 쓴다', () => {
+    assert.deepEqual(parsePoll(make({ optionA: '가', optionB: '나' })), GOOD);
+  });
+
+  it('길이 경계: 8자 이상 60자 이하 (코드 포인트 기준)', () => {
+    assert.ok(parsePoll(make({ question: `${'가'.repeat(7)}?` })));
+    assert.equal(parsePoll(make({ question: `${'가'.repeat(6)}?` })), null);
+    assert.ok(parsePoll(make({ question: `${'가'.repeat(59)}?` })));
+    assert.equal(parsePoll(make({ question: `${'가'.repeat(60)}?` })), null);
     assert.equal(parsePoll(make({ question: '   ' })), null);
+    // 이모지는 UTF-16 으로 2칸이지만 코드 포인트로는 1자
+    assert.ok(parsePoll(make({ question: `${'😀'.repeat(7)}?` })));
+    assert.equal(parsePoll(make({ question: `${'😀'.repeat(6)}?` })), null);
+  });
+
+  it('물음표(?)로 끝나야 한다', () => {
+    assert.equal(parsePoll(make({ question: '퇴근 후 업무 연락은 받지 않는 게 당연하다' })), null);
+    assert.equal(parsePoll(make({ question: '퇴근 후 업무 연락은 받지 않는 게 당연하다.' })), null);
+    assert.equal(parsePoll(make({ question: '퇴근 후 업무 연락은 받지 않는다? 정말로' })), null);
+    assert.ok(parsePoll(make({ question: '퇴근 후 업무 연락은 받지 않는 게 당연하다 ?' })));
   });
 
   it('제어문자(개행, 탭)가 있으면 거부', () => {
-    assert.equal(parsePoll(make({ question: '두 줄\n질문' })), null);
-    assert.equal(parsePoll(make({ optionB: '탭\t선택' })), null);
+    assert.equal(parsePoll(make({ question: '두 줄로\n나뉜 질문입니다?' })), null);
+    assert.equal(parsePoll(make({ question: '탭이\t들어간 질문입니다?' })), null);
   });
 
-  it('두 선택지가 같으면(공백, 대소문자 무시) 거부', () => {
-    assert.equal(parsePoll(make({ optionA: 'Yes', optionB: ' yes ' })), null);
-    assert.equal(parsePoll(make({ optionA: '가 나', optionB: '가나' })), null);
+  it('선택지를 나열하는 형식은 거부 (vs, 또는, 혹은, 아니면, A냐 B냐)', () => {
+    for (const question of [
+      '점심은 팀과 함께 vs 혼자 먹기?',
+      '점심은 팀과 VS. 혼자 먹기?',
+      '점심은 팀과 함께 또는 혼자 먹기?',
+      '점심은 팀과 함께 혹은 혼자 먹기?',
+      '점심은 팀과 함께 아니면 혼자 먹기?',
+      '팀과 먹냐 혼자 먹냐?',
+      '메신저가 좋냐, 전화가 좋냐?',
+    ]) {
+      assert.equal(parsePoll(make({ question })), null, question);
+    }
+  });
+
+  it('선택지 나열이 아닌 평범한 문장은 통과 (오탐 없음)', () => {
+    for (const question of [
+      '점심시간만큼은 동료와 함께 먹는 게 편하다?',
+      '업무 요청은 말보다 메신저로 받는 게 더 편하다?',
+      '회의가 없는 날이 오히려 일이 더 잘된다?',
+    ]) {
+      assert.ok(parsePoll(make({ question })), question);
+    }
+  });
+
+  it('최근 질문과 같으면 거부 (공백 무시)', () => {
+    assert.equal(parsePoll(make({}), [GOOD.question]), null);
+    assert.equal(parsePoll(make({}), [' 점심은 동료와  함께 먹는 게 편하다? ']), null);
+    assert.ok(parsePoll(make({}), ['전혀 다른 질문입니다?']));
   });
 
   it('필드 누락, 문자열이 아닌 값, 배열, JSON 아님은 거부', () => {
-    assert.equal(parsePoll(JSON.stringify({ question: 'q', optionA: 'a' })), null);
-    assert.equal(parsePoll(make({ optionA: 1 })), null);
+    assert.equal(parsePoll(JSON.stringify({ optionA: 'a' })), null);
+    assert.equal(parsePoll(make({ question: 1 })), null);
+    assert.equal(parsePoll(make({ question: null })), null);
     assert.equal(parsePoll('[]'), null);
     assert.equal(parsePoll('null'), null);
     assert.equal(parsePoll(''), null);
   });
 });
 
+describe('저장되는 선택지', () => {
+  it('LLM 질문도 fallback 질문도 option_a=그렇다, option_b=아니다 로 저장되고 응답 형식은 그대로다', async () => {
+    for (const generate of [async () => GOOD, async () => null]) {
+      const { state, deps } = makeDeps({ generate });
+      const view = await createPollFlow(deps).getToday('u1');
+      assert.equal(state.polls[0].optionA, '그렇다');
+      assert.equal(state.polls[0].optionB, '아니다');
+      assert.deepEqual(view.options, [
+        { key: 'a', text: '그렇다' },
+        { key: 'b', text: '아니다' },
+      ]);
+    }
+  });
+
+  it('이미 저장된 기존 행은 그대로 읽는다 (마이그레이션 없음)', async () => {
+    const { state, deps } = makeDeps();
+    state.polls.push({ id: 'old', pollDate: '2026-12-14', question: '옛날 질문', optionA: '구내식당', optionB: '외식', source: 'llm' });
+    const view = await createPollFlow(deps).getToday('u1');
+    assert.equal(view.id, 'old');
+    assert.deepEqual(view.options.map((o) => o.text), ['구내식당', '외식']);
+    assert.equal(state.generateCalls, 0);
+  });
+});
+
 describe('예비 질문', () => {
-  it('20개 이상이고 모두 길이·제어문자 규칙을 지키며 서로 다르다', () => {
-    assert.ok(FALLBACK_POLLS.length >= 20);
+  it('24개이고 모두 O/X 질문 규칙(8~60자, 물음표, 제어문자·선택지 나열 없음)을 지키며 서로 다르다', () => {
+    assert.equal(FALLBACK_POLLS.length, 24);
     const questions = new Set<string>();
     for (const p of FALLBACK_POLLS) {
+      assert.equal(validateQuestion(p.question), p.question, p.question);
       assert.ok(parsePoll(JSON.stringify(p)), p.question);
       questions.add(p.question);
     }

@@ -1,5 +1,5 @@
 // 오늘의 투표 흐름. DB/OpenAI 접근은 deps 로 주입받아 목으로 테스트한다. (supabase 를 직접 import 하지 않는다)
-import { RECENT_DAYS } from '../ai/dailyPoll.js';
+import { OPTION_A_TEXT, OPTION_B_TEXT, RECENT_DAYS } from '../ai/dailyPoll.js';
 import type { PollContent } from '../ai/dailyPoll.js';
 import { AppError } from '../lib/AppError.js';
 import { addDays, buildPollView, kstDate, pickFallback } from './pollView.js';
@@ -43,8 +43,8 @@ export function createPollFlow(deps: PollDeps): PollFlow {
     await deps.insertIfAbsent({
       pollDate: date,
       question: content.question,
-      optionA: content.optionA,
-      optionB: content.optionB,
+      optionA: OPTION_A_TEXT,
+      optionB: OPTION_B_TEXT,
       source,
     });
     // 동시에 다른 인스턴스가 먼저 저장했으면 그쪽 질문이 남는다. 항상 저장된 행을 다시 읽어서 쓴다.
