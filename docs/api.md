@@ -218,6 +218,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
     "id": "0b6f...",
     "username": "newby_01",
     "name": "홍길동",
+    "nickname": null,
     "email": "newby@example.com",
     "job": "developer",
     "workStyle": "planner",
@@ -248,6 +249,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
 | 필드 | 규칙 |
 | --- | --- |
 | name | 1~50자 (공백은 앞뒤 제거) |
+| nickname | 앞뒤 공백 제거 후 1~20자, 줄바꿈 같은 제어문자 금지. `null` 또는 빈 문자열이면 닉네임을 지웁니다. 중복 가능. 커뮤니티에서 작성자 이름으로 보이고, 없으면 `name` 이 보입니다 |
 | job / workStyle / bossStyle | 문자열 100자 이하. `null` 또는 빈 문자열이면 값을 비웁니다 |
 | marketingAgreed | boolean |
 
@@ -258,12 +260,12 @@ Invoke-RestMethod -Method Patch -Uri "http://localhost:3000/api/me" `
   -ContentType "application/json" -Body $body
 ```
 
-성공 (200) — login 의 `user` 와 같은 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
+성공 (200) — login 의 `user`(`id`, `username`, `name`)에 `nickname`(없으면 `null`)이 더해진 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
 
 ```json
 {
   "success": true,
-  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비" },
+  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비", "nickname": "뉴비" },
   "error": null
 }
 ```
@@ -759,6 +761,131 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/messages/$message
 | 404 | SUPERVISOR_NOT_FOUND | 세션에 연결된 상사가 없거나 삭제됨 |
 | 409 | FEEDBACK_ALREADY_EXISTS | 이 메시지에는 이미 피드백이 있음 |
 | 429 | RATE_LIMITED | 분당 10회 초과 |
+
+## 커뮤니티 (community)
+
+모든 커뮤니티 API 는 `Authorization: Bearer <accessToken>` 헤더가 필요합니다. 경로는 `/api/community` 로 시작합니다.
+
+**작성자(`author`)**: 모든 응답에서 `{ "nickname": "...", "level": 3 }` 두 값만 내려갑니다. `nickname` 은 닉네임이 있으면 닉네임, 없으면 이름입니다. `level` 은 경험치로 계산한 직급 번호(1 신입 ~ 7 부장)이고, 경험치 기록이 없으면 1 입니다. 아이디(`username`), 이메일, 경험치 숫자는 내려가지 않습니다.
+
+**카테고리**: `work`(일), `company_life`(회사생활), `free`(자유)
+
+**허용 이모지**: 👍 😆 😢 😭 🔥 👏 (임시. 바뀌면 이 목록과 서버 상수만 바뀝니다). 목록 밖의 값은 400 입니다.
+
+**공통 실패**: 401 `UNAUTHORIZED`, 400 `VALIDATION_ERROR`, 429 `RATE_LIMITED`(글 작성·수정 분당 10회, 댓글 작성 분당 20회, 반응 분당 60회). 형식이 잘못된 id 는 없는 글/댓글과 같이 404 입니다.
+
+### GET /api/community/posts
+
+| 쿼리 | 설명 |
+| --- | --- |
+| category | `work` / `company_life` / `free`. 생략하면 전체 |
+| sort | `latest`(기본) 또는 `popular` |
+| limit | 1~50, 기본 20 (`latest` 에서만 쓰입니다) |
+| cursor | 이전 응답의 `nextCursor` 를 그대로 보냅니다 (`latest` 에서만). 서버가 만든 불투명 문자열이니 해석하지 마세요. 잘못된 값은 400 |
+
+- **latest**: 최신순(`createdAt` 내림차순). 다음 페이지가 있으면 `nextCursor` 가 문자열이고, 마지막 페이지면 `null` 입니다.
+- **popular**: 최근 14일 글만, 점수(반응 수 + 댓글 수 × 2) 높은 순(같으면 최신순), 최대 30개. `limit` 과 유효한 `cursor` 는 무시되고 `nextCursor` 는 항상 `null` 입니다. 다만 형식이 틀린 `cursor` 는 `latest` 와 똑같이 400 `VALIDATION_ERROR` 입니다.
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&limit=20" `
+  -Headers @{ Authorization = "Bearer $token" }
+```
+
+성공 (200) — 본문(`content`)은 내려가지 않습니다.
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "id": "6f2a...", "category": "work", "title": "첫 회의 후기", "createdAt": "2026-12-13T02:08:41.663289+00:00",
+        "author": { "nickname": "뉴비", "level": 2 },
+        "commentCount": 3,
+        "reactionPreview": { "emojis": ["👍", "🔥"], "reactorCount": 5, "lastReactor": "하나" },
+        "isMine": false
+      }
+    ],
+    "nextCursor": "WyIyMDI2LTEyLTEz..."
+  },
+  "error": null
+}
+```
+
+`reactionPreview.emojis` 는 가장 많이 달린 상위 3개, `reactorCount` 는 반응한 서로 다른 사용자 수, `lastReactor` 는 가장 최근에 반응한 사람의 표시 이름(없으면 `null`)입니다.
+
+### GET /api/community/posts/:id
+
+성공 (200)
+
+```json
+{
+  "id": "6f2a...", "category": "work", "title": "첫 회의 후기", "content": "본문", 
+  "createdAt": "2026-12-13T02:08:41.663289+00:00", "updatedAt": "2026-12-13T02:08:41.663289+00:00",
+  "author": { "nickname": "뉴비", "level": 2 },
+  "commentCount": 3,
+  "reactions": [ { "emoji": "👍", "count": 2, "mine": true }, { "emoji": "🔥", "count": 1, "mine": false } ],
+  "isMine": false
+}
+```
+
+`reactions` 는 `count` 많은 순이고 `mine` 은 내가 단 이모지인지입니다. 실패 (404) `POST_NOT_FOUND`
+
+### POST /api/community/posts
+
+| 필드 | 필수 | 규칙 |
+| --- | --- | --- |
+| category | O | `work` / `company_life` / `free` |
+| title | O | 앞뒤 공백 제거 후 1~60자 |
+| content | O | 앞뒤 공백 제거 후 1~3000자 |
+
+성공 (201) — 위 상세와 같은 모양. 실패 (400) `VALIDATION_ERROR`
+
+### PATCH /api/community/posts/:id
+
+본인 글만, 보낸 필드(`category`, `title`, `content`)만 수정되고 최소 1개는 있어야 합니다. 성공 (200) — 상세와 같은 모양. 남의 글은 존재를 숨기기 위해 없는 글과 똑같이 404 `POST_NOT_FOUND` 입니다.
+
+### DELETE /api/community/posts/:id
+
+본인 글만. 성공 (200) — `{ "id": "..." }`. 글에 달린 댓글, 답글, 반응도 함께 삭제됩니다. 남의 글은 404 `POST_NOT_FOUND`
+
+### POST /api/community/posts/:id/reactions
+
+요청 `{ "emoji": "👍" }`. **토글**입니다. 내가 이미 단 이모지면 제거하고, 아니면 추가합니다. 한 사람이 같은 글에 여러 이모지를 달 수 있고, 같은 이모지는 한 번만 가능합니다.
+
+성공 (200) — 갱신된 `reactions` 배열(상세와 같은 모양, `count` 많은 순). 실패 (400) 허용 목록 밖의 이모지, (404) `POST_NOT_FOUND`
+
+### GET /api/community/posts/:id/comments
+
+최상위 댓글을 오래된 순으로, 각 댓글의 `replies`(답글)도 오래된 순으로 돌려줍니다. 한 번에 최대 200개(답글 포함)입니다.
+
+```json
+[
+  {
+    "id": "c1...", "parentId": null, "content": "좋은 글이에요", "createdAt": "2026-12-13T03:00:00.000000+00:00",
+    "author": { "nickname": "하나", "level": 3 }, "isMine": false,
+    "replyCount": 1,
+    "replies": [
+      { "id": "r1...", "parentId": "c1...", "content": "감사해요", "createdAt": "2026-12-13T03:05:00.000000+00:00", "author": { "nickname": "뉴비", "level": 2 }, "isMine": true }
+    ]
+  }
+]
+```
+
+`replyCount` 와 `replies` 는 최상위 댓글에만 있습니다. 실패 (404) `POST_NOT_FOUND`
+
+### POST /api/community/posts/:id/comments
+
+| 필드 | 필수 | 규칙 |
+| --- | --- | --- |
+| content | O | 앞뒤 공백 제거 후 1~1000자 |
+| parentId | | 답글이면 부모 댓글 id. **답글은 1단계만** 가능합니다 |
+
+성공 (201) — 댓글 하나(위 목록의 댓글 항목과 같은 모양. 최상위 댓글은 `replyCount: 0`, `replies: []` 가 붙고 답글에는 없음). 실패 (400) `VALIDATION_ERROR` — 부모 댓글이 없거나 다른 글의 댓글이거나, 부모가 이미 답글임(답글에 답글), (404) `POST_NOT_FOUND`
+
+### DELETE /api/community/comments/:id
+
+본인 댓글만. 성공 (200) — `{ "id": "..." }`. **답글이 달린 댓글을 지우면 그 답글도 함께 삭제됩니다.** 남의 댓글은 404 `COMMENT_NOT_FOUND`
 
 ## 일기 (diaries)
 
