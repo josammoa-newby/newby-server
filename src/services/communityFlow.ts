@@ -22,10 +22,17 @@ import {
 import type { Author, AuthorSource, ReactionCount, ReactionRow } from './communityView.js';
 
 export interface CommunityDeps {
-  listLatest(opts: { category?: string; limit: number; cursor?: { createdAt: string; id: string } }): Promise<PostSummary[]>;
+  listLatest(opts: {
+    category?: string;
+    userId?: string;
+    limit: number;
+    cursor?: { createdAt: string; id: string };
+  }): Promise<PostSummary[]>;
   listSince(opts: { category?: string; since: string; limit: number }): Promise<PostSummary[]>;
   findDetail(id: string): Promise<PostDetailRow | null>;
   postExists(id: string): Promise<boolean>;
+  findPostMeta(id: string): Promise<{ id: string; user_id: string; accepted_comment_id: string | null } | null>;
+  isBookmarked(postId: string, userId: string): Promise<boolean>;
   insertPost(userId: string, input: PostCreateInput): Promise<PostRow>;
   updateOwned(userId: string, id: string, patch: PostPatchInput): Promise<PostRow | null>;
   deleteOwned(userId: string, id: string): Promise<boolean>;
@@ -56,6 +63,7 @@ export interface PostListItem {
   commentCount: number;
   reactionPreview: { emojis: string[]; reactorCount: number; lastReactor: string | null };
   isMine: boolean;
+  hasAccepted: boolean;
 }
 
 export interface PostDetail {
@@ -69,6 +77,41 @@ export interface PostDetail {
   commentCount: number;
   reactions: ReactionCount[];
   isMine: boolean;
+  acceptedCommentId: string | null;
+  bookmarked: boolean;
+}
+
+// 목록 item 모양으로 바꾼다. 작성자와 마지막 반응자 이름은 한 번에 읽는다. (내 글, 저장한 글 목록도 같이 쓴다)
+export async function toListItems(
+  viewerId: string,
+  page: readonly PostSummary[],
+  deps: Pick<CommunityDeps, 'findAuthors'>,
+): Promise<PostListItem[]> {
+  const previews = page.map((post) => previewReactions(post.reactions));
+  const authors = await deps.findAuthors([
+    ...page.map((p) => p.user_id),
+    ...previews.flatMap((p) => (p.lastReactorId ? [p.lastReactorId] : [])),
+  ]);
+
+  return page.map((post, i) => {
+    const preview = previews[i];
+    const reactor = preview.lastReactorId ? authors.get(preview.lastReactorId) : undefined;
+    return {
+      id: post.id,
+      category: post.category,
+      title: post.title,
+      createdAt: post.created_at,
+      author: authorOf(authors, post.user_id),
+      commentCount: post.commentCount,
+      reactionPreview: {
+        emojis: preview.emojis,
+        reactorCount: preview.reactorCount,
+        lastReactor: reactor ? displayName(reactor) : null,
+      },
+      isMine: post.user_id === viewerId,
+      hasAccepted: post.accepted_comment_id !== null,
+    };
+  });
 }
 
 export async function listPosts(
@@ -100,34 +143,16 @@ export async function listPosts(
     }
   }
 
-  const previews = page.map((post) => previewReactions(post.reactions));
-  const authors = await deps.findAuthors([
-    ...page.map((p) => p.user_id),
-    ...previews.flatMap((p) => (p.lastReactorId ? [p.lastReactorId] : [])),
-  ]);
-
-  const items = page.map((post, i) => {
-    const preview = previews[i];
-    const reactor = preview.lastReactorId ? authors.get(preview.lastReactorId) : undefined;
-    return {
-      id: post.id,
-      category: post.category,
-      title: post.title,
-      createdAt: post.created_at,
-      author: authorOf(authors, post.user_id),
-      commentCount: post.commentCount,
-      reactionPreview: {
-        emojis: preview.emojis,
-        reactorCount: preview.reactorCount,
-        lastReactor: reactor ? displayName(reactor) : null,
-      },
-      isMine: post.user_id === viewerId,
-    };
-  });
+  const items = await toListItems(viewerId, page, deps);
   return { items, nextCursor };
 }
 
-async function detailOf(viewerId: string, row: PostDetailRow, deps: CommunityDeps): Promise<PostDetail> {
+async function detailOf(
+  viewerId: string,
+  row: PostDetailRow,
+  bookmarked: boolean,
+  deps: CommunityDeps,
+): Promise<PostDetail> {
   const authors = await deps.findAuthors([row.user_id]);
   return {
     id: row.id,
@@ -140,18 +165,20 @@ async function detailOf(viewerId: string, row: PostDetailRow, deps: CommunityDep
     commentCount: row.commentCount,
     reactions: summarizeReactions(row.reactions, viewerId),
     isMine: row.user_id === viewerId,
+    acceptedCommentId: row.accepted_comment_id,
+    bookmarked,
   };
 }
 
 export async function getPost(viewerId: string, id: string, deps: CommunityDeps): Promise<PostDetail> {
   const row = await deps.findDetail(id);
   if (!row) throw postNotFound();
-  return detailOf(viewerId, row, deps);
+  return detailOf(viewerId, row, await deps.isBookmarked(id, viewerId), deps);
 }
 
 export async function createPost(viewerId: string, input: PostCreateInput, deps: CommunityDeps): Promise<PostDetail> {
   const row = await deps.insertPost(viewerId, input);
-  return detailOf(viewerId, { ...row, commentCount: 0, reactions: [] }, deps);
+  return detailOf(viewerId, { ...row, commentCount: 0, reactions: [] }, false, deps);
 }
 
 // 남의 글은 없는 글과 똑같이 404 로 처리한다. (존재를 숨김)
@@ -165,7 +192,7 @@ export async function updatePost(
   if (!updated) throw postNotFound();
   const row = await deps.findDetail(id);
   if (!row) throw postNotFound();
-  return detailOf(viewerId, row, deps);
+  return detailOf(viewerId, row, await deps.isBookmarked(id, viewerId), deps);
 }
 
 export async function deletePost(viewerId: string, id: string, deps: CommunityDeps): Promise<{ id: string }> {
@@ -192,11 +219,14 @@ export interface CommentItem {
   createdAt: string;
   author: Author;
   isMine: boolean;
+  helpfulCount: number;
+  helpfulMine: boolean;
 }
 
 export interface TopComment extends CommentItem {
   replyCount: number;
   replies: CommentItem[];
+  isAccepted: boolean;
 }
 
 function toItem(row: CommentRow, viewerId: string, authors: Map<string, AuthorSource>): CommentItem {
@@ -207,18 +237,24 @@ function toItem(row: CommentRow, viewerId: string, authors: Map<string, AuthorSo
     createdAt: row.created_at,
     author: authorOf(authors, row.user_id),
     isMine: row.user_id === viewerId,
+    helpfulCount: row.helpful_user_ids?.length ?? 0,
+    helpfulMine: row.helpful_user_ids?.includes(viewerId) ?? false,
   };
 }
 
+// 채택된 댓글이 맨 앞, 나머지는 기존 순서(created_at 오름차순)를 유지한다.
 export async function listComments(viewerId: string, postId: string, deps: CommunityDeps): Promise<TopComment[]> {
-  if (!(await deps.postExists(postId))) throw postNotFound();
+  const post = await deps.findPostMeta(postId);
+  if (!post) throw postNotFound();
   const rows = await deps.listComments(postId, MAX_COMMENTS_PER_REQUEST);
   const authors = await deps.findAuthors(rows.map((r) => r.user_id));
-  return groupComments(rows).map(({ comment, replies }) => ({
+  const tops = groupComments(rows).map(({ comment, replies }) => ({
     ...toItem(comment, viewerId, authors),
     replyCount: replies.length,
     replies: replies.map((r) => toItem(r, viewerId, authors)),
+    isAccepted: comment.id === post.accepted_comment_id,
   }));
+  return [...tops.filter((c) => c.isAccepted), ...tops.filter((c) => !c.isAccepted)];
 }
 
 // 답글은 1단계만: 부모가 있어야 하고, 같은 글의 최상위 댓글이어야 한다. (DB 트리거도 같은 규칙으로 막는다)
@@ -243,7 +279,7 @@ export async function createComment(
   const row = await deps.insertComment({ postId, userId: viewerId, parentId: input.parentId, content: input.content });
   const authors = await deps.findAuthors([viewerId]);
   const item = toItem(row, viewerId, authors);
-  return row.parent_id === null ? { ...item, replyCount: 0, replies: [] } : item;
+  return row.parent_id === null ? { ...item, replyCount: 0, replies: [], isAccepted: false } : item;
 }
 
 export async function deleteComment(viewerId: string, id: string, deps: CommunityDeps): Promise<{ id: string }> {

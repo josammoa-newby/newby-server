@@ -12,6 +12,8 @@ export interface PostRow {
   content: string;
   created_at: string;
   updated_at: string;
+  // 채택된 댓글 id. 채택된 댓글이 지워지면 DB 가 null 로 되돌린다.
+  accepted_comment_id: string | null;
 }
 
 // 목록용: 본문(content)은 가져오지 않는다. 댓글 수와 반응 행을 함께 읽는다.
@@ -21,6 +23,7 @@ export interface PostSummary {
   category: string;
   title: string;
   created_at: string;
+  accepted_comment_id: string | null;
   commentCount: number;
   reactions: ReactionRow[];
 }
@@ -37,12 +40,15 @@ export interface CommentRow {
   parent_id: string | null;
   content: string;
   created_at: string;
+  // 이 댓글에 도움돼요를 누른 사용자 id. 댓글 목록(listComments)에서만 채워진다.
+  helpful_user_ids?: string[];
 }
 
-const POST_COLUMNS = 'id, user_id, category, title, content, created_at, updated_at';
+const POST_COLUMNS = 'id, user_id, category, title, content, created_at, updated_at, accepted_comment_id';
 const COMMENT_COLUMNS = 'id, post_id, user_id, parent_id, content, created_at';
-const EMBEDS = 'comments(count), post_reactions(emoji, user_id, created_at)';
-const SUMMARY_SELECT = `id, user_id, category, title, created_at, ${EMBEDS}`;
+// posts 와 comments 사이에 관계가 둘(comments.post_id, posts.accepted_comment_id)이라 외래 키 이름으로 지정한다.
+const EMBEDS = 'comments!comments_post_id_fkey(count), post_reactions(emoji, user_id, created_at)';
+export const SUMMARY_SELECT = `id, user_id, category, title, created_at, accepted_comment_id, ${EMBEDS}`;
 const DETAIL_SELECT = `${POST_COLUMNS}, ${EMBEDS}`;
 
 interface Embeds {
@@ -54,10 +60,10 @@ function embeds(raw: Embeds): { commentCount: number; reactions: ReactionRow[] }
   return { commentCount: raw.comments?.[0]?.count ?? 0, reactions: raw.post_reactions ?? [] };
 }
 
-type RawSummary = Omit<PostSummary, 'commentCount' | 'reactions'> & Embeds;
+export type RawSummary = Omit<PostSummary, 'commentCount' | 'reactions'> & Embeds;
 type RawDetail = PostRow & Embeds;
 
-function toSummary(raw: RawSummary): PostSummary {
+export function toSummary(raw: RawSummary): PostSummary {
   const { comments: _c, post_reactions: _r, ...rest } = raw;
   return { ...rest, ...embeds(raw) };
 }
@@ -69,6 +75,8 @@ function toDetail(raw: RawDetail): PostDetailRow {
 
 export async function listLatest(opts: {
   category?: string;
+  // 지정하면 그 사용자가 쓴 글만 (내가 쓴 글)
+  userId?: string;
   limit: number;
   cursor?: { createdAt: string; id: string };
 }): Promise<PostSummary[]> {
@@ -79,6 +87,7 @@ export async function listLatest(opts: {
     .order('id', { ascending: false })
     .limit(opts.limit);
   if (opts.category) query = query.eq('category', opts.category);
+  if (opts.userId) query = query.eq('user_id', opts.userId);
   // cursor 값은 검증기(decodeCursor)가 형식을 확인한 것만 들어온다.
   if (opts.cursor) {
     query = query.or(`created_at.lt.${opts.cursor.createdAt},and(created_at.eq.${opts.cursor.createdAt},id.lt.${opts.cursor.id})`);
@@ -110,6 +119,30 @@ export async function findDetail(id: string): Promise<PostDetailRow | null> {
 
 export async function postExists(id: string): Promise<boolean> {
   const { data, error } = await supabase.from('posts').select('id').eq('id', id).maybeSingle<{ id: string }>();
+  if (error) throw error;
+  return data !== null;
+}
+
+// 글이 있는지, 누구 글인지, 채택된 댓글이 무엇인지. (채택, 댓글 목록에서 쓴다)
+export async function findPostMeta(
+  id: string,
+): Promise<{ id: string; user_id: string; accepted_comment_id: string | null } | null> {
+  const { data, error } = await supabase
+    .from('posts')
+    .select('id, user_id, accepted_comment_id')
+    .eq('id', id)
+    .maybeSingle<{ id: string; user_id: string; accepted_comment_id: string | null }>();
+  if (error) throw error;
+  return data;
+}
+
+export async function isBookmarked(postId: string, userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('post_bookmarks')
+    .select('post_id')
+    .eq('post_id', postId)
+    .eq('user_id', userId)
+    .maybeSingle<{ post_id: string }>();
   if (error) throw error;
   return data !== null;
 }
@@ -180,17 +213,21 @@ export async function listReactions(postId: string): Promise<ReactionRow[]> {
   return data ?? [];
 }
 
+// 도움돼요를 누른 사용자 id 도 임베드로 함께 읽는다. (댓글마다 따로 묻지 않는다)
 export async function listComments(postId: string, limit: number): Promise<CommentRow[]> {
   const { data, error } = await supabase
     .from('comments')
-    .select(COMMENT_COLUMNS)
+    .select(`${COMMENT_COLUMNS}, comment_helpfuls(user_id)`)
     .eq('post_id', postId)
     .order('created_at', { ascending: true })
     .order('id', { ascending: true })
     .limit(limit)
-    .returns<CommentRow[]>();
+    .returns<(CommentRow & { comment_helpfuls: { user_id: string }[] | null })[]>();
   if (error) throw error;
-  return data ?? [];
+  return (data ?? []).map(({ comment_helpfuls, ...row }) => ({
+    ...row,
+    helpful_user_ids: (comment_helpfuls ?? []).map((h) => h.user_id),
+  }));
 }
 
 export async function findComment(id: string): Promise<CommentRow | null> {

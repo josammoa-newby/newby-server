@@ -36,7 +36,7 @@ function makeDb() {
     reactions: state.reactions.filter((r) => r.post_id === p.id).map(({ emoji, user_id, created_at }) => ({ emoji, user_id, created_at })),
   });
   const summary = (p: PostRow): PostSummary => ({
-    id: p.id, user_id: p.user_id, category: p.category, title: p.title, created_at: p.created_at, ...statsOf(p),
+    id: p.id, user_id: p.user_id, category: p.category, title: p.title, created_at: p.created_at, accepted_comment_id: p.accepted_comment_id, ...statsOf(p),
   });
   const sorted = (rows: PostRow[]) => [...rows].sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? 1 : -1) : a.created_at < b.created_at ? 1 : -1));
 
@@ -58,9 +58,16 @@ function makeDb() {
     async postExists(id) {
       return state.posts.some((p) => p.id === id);
     },
+    async findPostMeta(id) {
+      const p = state.posts.find((x) => x.id === id);
+      return p ? { id: p.id, user_id: p.user_id, accepted_comment_id: p.accepted_comment_id } : null;
+    },
+    async isBookmarked() {
+      return false;
+    },
     async insertPost(userId, input) {
       state.seq += 1;
-      const row: PostRow = { id: uuid(state.seq), user_id: userId, ...input, created_at: stamp(), updated_at: stamp() };
+      const row: PostRow = { id: uuid(state.seq), user_id: userId, ...input, created_at: stamp(), updated_at: stamp(), accepted_comment_id: null };
       state.posts.push(row);
       return row;
     },
@@ -196,7 +203,7 @@ describe('목록: 최신순과 cursor', () => {
     const { items } = await listPosts('u1', latest, deps);
     assert.deepEqual(items.map((i) => i.title), ['글2', '글1', '글0']);
     assert.ok(items.every((i) => !('content' in i)));
-    assert.deepEqual(Object.keys(items[0]).sort(), ['author', 'category', 'commentCount', 'createdAt', 'id', 'isMine', 'reactionPreview', 'title']);
+    assert.deepEqual(Object.keys(items[0]).sort(), ['author', 'category', 'commentCount', 'createdAt', 'hasAccepted', 'id', 'isMine', 'reactionPreview', 'title']);
   });
 
   it('limit 개씩 끊어서 cursor 로 이어지고 중복과 누락이 없다', async () => {

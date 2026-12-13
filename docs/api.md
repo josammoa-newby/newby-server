@@ -772,7 +772,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/messages/$message
 
 **허용 이모지**: 👍 😆 😢 😭 🔥 👏 (임시. 바뀌면 이 목록과 서버 상수만 바뀝니다). 목록 밖의 값은 400 입니다.
 
-**공통 실패**: 401 `UNAUTHORIZED`, 400 `VALIDATION_ERROR`, 429 `RATE_LIMITED`(글 작성·수정 분당 10회, 댓글 작성 분당 20회, 반응 분당 60회). 형식이 잘못된 id 는 없는 글/댓글과 같이 404 입니다.
+**공통 실패**: 401 `UNAUTHORIZED`, 400 `VALIDATION_ERROR`, 429 `RATE_LIMITED`(글 작성·수정 분당 10회, 댓글 작성 분당 20회, 반응 분당 60회, 도움돼요와 저장 분당 60회, 채택 분당 20회. 삭제와 채택 해제에는 제한이 없습니다). 형식이 잘못된 id 는 없는 글/댓글과 같이 404 입니다.
 
 ### GET /api/community/posts
 
@@ -803,7 +803,8 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&li
         "author": { "nickname": "뉴비", "level": 2 },
         "commentCount": 3,
         "reactionPreview": { "emojis": ["👍", "🔥"], "reactorCount": 5, "lastReactor": "하나" },
-        "isMine": false
+        "isMine": false,
+        "hasAccepted": true
       }
     ],
     "nextCursor": "WyIyMDI2LTEyLTEz..."
@@ -812,7 +813,7 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&li
 }
 ```
 
-`reactionPreview.emojis` 는 가장 많이 달린 상위 3개, `reactorCount` 는 반응한 서로 다른 사용자 수, `lastReactor` 는 가장 최근에 반응한 사람의 표시 이름(없으면 `null`)입니다.
+`hasAccepted` 는 채택된 댓글이 있는 글인지입니다. `reactionPreview.emojis` 는 가장 많이 달린 상위 3개, `reactorCount` 는 반응한 서로 다른 사용자 수, `lastReactor` 는 가장 최근에 반응한 사람의 표시 이름(없으면 `null`)입니다.
 
 ### GET /api/community/posts/:id
 
@@ -825,11 +826,13 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&li
   "author": { "nickname": "뉴비", "level": 2 },
   "commentCount": 3,
   "reactions": [ { "emoji": "👍", "count": 2, "mine": true }, { "emoji": "🔥", "count": 1, "mine": false } ],
-  "isMine": false
+  "isMine": false,
+  "acceptedCommentId": "c1...",
+  "bookmarked": false
 }
 ```
 
-`reactions` 는 `count` 많은 순이고 `mine` 은 내가 단 이모지인지입니다. 실패 (404) `POST_NOT_FOUND`
+`reactions` 는 `count` 많은 순이고 `mine` 은 내가 단 이모지인지입니다. `acceptedCommentId` 는 채택된 댓글 id(없으면 `null`), `bookmarked` 는 내가 저장한 글인지입니다. (글 작성·수정 응답도 같은 모양입니다) 실패 (404) `POST_NOT_FOUND`
 
 ### POST /api/community/posts
 
@@ -864,15 +867,16 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&li
   {
     "id": "c1...", "parentId": null, "content": "좋은 글이에요", "createdAt": "2026-12-13T03:00:00.000000+00:00",
     "author": { "nickname": "하나", "level": 3 }, "isMine": false,
+    "helpfulCount": 2, "helpfulMine": true, "isAccepted": true,
     "replyCount": 1,
     "replies": [
-      { "id": "r1...", "parentId": "c1...", "content": "감사해요", "createdAt": "2026-12-13T03:05:00.000000+00:00", "author": { "nickname": "뉴비", "level": 2 }, "isMine": true }
+      { "id": "r1...", "parentId": "c1...", "content": "감사해요", "createdAt": "2026-12-13T03:05:00.000000+00:00", "author": { "nickname": "뉴비", "level": 2 }, "isMine": true, "helpfulCount": 0, "helpfulMine": false }
     ]
   }
 ]
 ```
 
-`replyCount` 와 `replies` 는 최상위 댓글에만 있습니다. 실패 (404) `POST_NOT_FOUND`
+`replyCount`, `replies`, `isAccepted` 는 최상위 댓글에만 있습니다. `helpfulCount` 는 도움돼요 수, `helpfulMine` 은 내가 눌렀는지입니다. **채택된 댓글은 목록 맨 앞**에 오고, 나머지는 오래된 순 그대로입니다. 실패 (404) `POST_NOT_FOUND`
 
 ### POST /api/community/posts/:id/comments
 
@@ -881,11 +885,57 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&li
 | content | O | 앞뒤 공백 제거 후 1~1000자 |
 | parentId | | 답글이면 부모 댓글 id. **답글은 1단계만** 가능합니다 |
 
-성공 (201) — 댓글 하나(위 목록의 댓글 항목과 같은 모양. 최상위 댓글은 `replyCount: 0`, `replies: []` 가 붙고 답글에는 없음). 실패 (400) `VALIDATION_ERROR` — 부모 댓글이 없거나 다른 글의 댓글이거나, 부모가 이미 답글임(답글에 답글), (404) `POST_NOT_FOUND`
+성공 (201) — 댓글 하나(위 목록의 댓글 항목과 같은 모양. 최상위 댓글은 `replyCount: 0`, `replies: []`, `isAccepted: false` 가 붙고, 모든 댓글에 `helpfulCount: 0`, `helpfulMine: false` 가 있고 답글에는 없음). 실패 (400) `VALIDATION_ERROR` — 부모 댓글이 없거나 다른 글의 댓글이거나, 부모가 이미 답글임(답글에 답글), (404) `POST_NOT_FOUND`
 
 ### DELETE /api/community/comments/:id
 
 본인 댓글만. 성공 (200) — `{ "id": "..." }`. **답글이 달린 댓글을 지우면 그 답글도 함께 삭제됩니다.** 남의 댓글은 404 `COMMENT_NOT_FOUND`
+
+### POST /api/community/comments/:id/helpful
+
+**토글**입니다. 이미 눌렀으면 취소하고, 아니면 도움돼요를 누릅니다. 요청 본문은 없습니다.
+
+성공 (200) `{ "helpfulCount": 3, "mine": true }`. 실패 (400) `VALIDATION_ERROR` — 내 댓글, (404) `COMMENT_NOT_FOUND`
+
+### POST /api/community/posts/:id/accept
+
+글쓴이가 도움이 된 댓글을 채택합니다. 요청 `{ "commentId": "c1..." }`. 이미 채택된 댓글이 있으면 새 댓글로 **교체**됩니다.
+
+성공 (200) `{ "acceptedCommentId": "c1..." }`. 실패 (404) `POST_NOT_FOUND` — 글이 없거나 내 글이 아님, (400) `VALIDATION_ERROR` — `commentId` 가 uuid 가 아님, 그 글의 댓글이 아님, 답글임(최상위 댓글만 가능), 글쓴이 본인의 댓글임
+
+### DELETE /api/community/posts/:id/accept
+
+채택을 해제합니다. 글쓴이만. 성공 (200) `{ "acceptedCommentId": null }`. 남의 글이나 없는 글은 404 `POST_NOT_FOUND`
+
+채택된 댓글이 삭제되면 채택은 자동으로 풀립니다(`acceptedCommentId` 가 `null`).
+
+### POST /api/community/posts/:id/bookmark
+
+글 저장을 **토글**합니다. 요청 본문은 없습니다. 성공 (200) `{ "bookmarked": true }`. 없는 글은 404 `POST_NOT_FOUND`
+
+### 내 활동 (`/api/community/me/*`)
+
+세 목록은 쿼리 `limit`(1~50, 기본 20)과 `cursor`(이전 응답의 `nextCursor` 그대로)를 받고, 응답은 `{ "items": [...], "nextCursor": "..." | null }` 입니다. 잘못된 `limit`, `cursor` 는 400 `VALIDATION_ERROR`.
+
+| 경로 | 설명 |
+| --- | --- |
+| GET /me/saved | 내가 저장한 글. 저장한 시각 내림차순. item 은 글 목록 item 과 같은 모양에 `savedAt`(저장한 시각)이 더해집니다. 삭제된 글은 목록에서 사라집니다 |
+| GET /me/posts | 내가 쓴 글. 최신순. item 은 글 목록 item 과 같은 모양 |
+| GET /me/comments | 내가 쓴 댓글(답글 포함). 최신순 |
+| GET /me/summary | 내 활동 숫자 |
+
+`/me/comments` 의 item
+
+```json
+{ "id": "c1...", "content": "좋은 글이에요", "createdAt": "2026-12-13T03:00:00.000000+00:00", "parentId": null,
+  "post": { "id": "6f2a...", "title": "첫 회의 후기", "category": "work" }, "helpfulCount": 2 }
+```
+
+`/me/summary` 성공 (200) — `acceptedCount` 는 내가 쓴 댓글 중 채택된 수입니다.
+
+```json
+{ "postCount": 4, "commentCount": 12, "acceptedCount": 2, "savedCount": 5 }
+```
 
 ## 일기 (diaries)
 
