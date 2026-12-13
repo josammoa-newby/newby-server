@@ -219,6 +219,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
     "username": "newby_01",
     "name": "홍길동",
     "nickname": null,
+    "statusMessage": null,
     "email": "newby@example.com",
     "job": "developer",
     "workStyle": "planner",
@@ -250,6 +251,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
 | --- | --- |
 | name | 1~50자 (공백은 앞뒤 제거) |
 | nickname | 앞뒤 공백 제거 후 1~20자, 줄바꿈 같은 제어문자 금지. `null` 또는 빈 문자열이면 닉네임을 지웁니다. 중복 가능. 커뮤니티에서 작성자 이름으로 보이고, 없으면 `name` 이 보입니다 |
+| statusMessage | 마이페이지 상태 메시지. 앞뒤 공백 제거 후 1~30자, 줄바꿈 같은 제어문자 금지(닉네임과 같은 규칙). `null` 또는 빈 문자열이면 지웁니다. 중복 가능 |
 | job / workStyle / bossStyle | 문자열 100자 이하. `null` 또는 빈 문자열이면 값을 비웁니다 |
 | marketingAgreed | boolean |
 
@@ -260,12 +262,12 @@ Invoke-RestMethod -Method Patch -Uri "http://localhost:3000/api/me" `
   -ContentType "application/json" -Body $body
 ```
 
-성공 (200) — login 의 `user`(`id`, `username`, `name`)에 `nickname`(없으면 `null`)이 더해진 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
+성공 (200) — login 의 `user`(`id`, `username`, `name`)에 `nickname`, `statusMessage`(없으면 `null`)가 더해진 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
 
 ```json
 {
   "success": true,
-  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비", "nickname": "뉴비" },
+  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비", "nickname": "뉴비", "statusMessage": "오늘도 화이팅" },
   "error": null
 }
 ```
@@ -299,6 +301,75 @@ Invoke-RestMethod -Method Patch -Uri "http://localhost:3000/api/me" `
   "error": { "code": "PROFILE_NOT_FOUND", "message": "프로필을 찾을 수 없어요" }
 }
 ```
+
+## DELETE /api/me
+
+회원 탈퇴입니다. `Authorization: Bearer <accessToken>` 헤더가 필요하고, 본인 확인을 위해 비밀번호를 한 번 더 받습니다. 사용자당 분당 5회로 제한됩니다.
+
+요청 본문: `{ "password": "현재 비밀번호" }`
+
+```powershell
+$body = @{ password = "현재 비밀번호" } | ConvertTo-Json
+Invoke-RestMethod -Method Delete -Uri "http://localhost:3000/api/me" `
+  -Headers @{ Authorization = "Bearer $token" } `
+  -ContentType "application/json" -Body $body
+```
+
+성공 (200) — `{ "success": true, "data": { "deleted": true }, "error": null }`
+
+- 계정(auth user)을 삭제하면 프로필, 일기와 분석, 미션, 경험치, 상사 설정과 대화, 커뮤니티 글, 댓글, 반응, 도움돼요, 저장이 모두 함께 삭제됩니다. **되돌릴 수 없습니다.**
+- 삭제된 뒤에는 같은 `accessToken` 으로 요청해도 401 `UNAUTHORIZED` 입니다. (토큰을 쓸 때마다 인증 서버에서 사용자를 확인합니다) 같은 이메일, 아이디로 다시 가입할 수 있습니다.
+- 다른 사람의 글에 달았던 내 댓글도 삭제되고, 내 댓글이 채택되어 있던 글은 채택이 풀립니다.
+
+실패
+- 400 `VALIDATION_ERROR` — `password` 가 없거나 비어 있음
+- 401 `INVALID_CREDENTIALS` — 비밀번호가 틀림 (로그인 실패와 같은 코드, 메시지). 이 경우 아무것도 삭제되지 않습니다
+- 401 `UNAUTHORIZED` — 토큰이 없거나 유효하지 않음
+- 429 `RATE_LIMITED` — 분당 5회 초과
+
+## GET /api/profile/overview
+
+마이페이지 요약입니다. `Authorization: Bearer <accessToken>` 헤더가 필요합니다. 경험치 기록이 없는 사용자는 `xp: 0`, `streak: 0`, `level: 1` 입니다.
+
+```powershell
+Invoke-RestMethod "http://localhost:3000/api/profile/overview" -Headers @{ Authorization = "Bearer $token" }
+```
+
+성공 (200)
+
+```json
+{
+  "success": true,
+  "data": {
+    "level": 2,
+    "title": "사원",
+    "xp": 120,
+    "currentLevelXp": 50,
+    "nextLevelXp": 150,
+    "progress": 70,
+    "streak": 3,
+    "completedMissionCount": 12,
+    "acceptedAnswerCount": 2,
+    "weekRecords": [
+      { "date": "2026-12-14", "hasDiary": true },
+      { "date": "2026-12-15", "hasDiary": false },
+      { "date": "2026-12-16", "hasDiary": true },
+      { "date": "2026-12-17", "hasDiary": false },
+      { "date": "2026-12-18", "hasDiary": false },
+      { "date": "2026-12-19", "hasDiary": false },
+      { "date": "2026-12-20", "hasDiary": false }
+    ]
+  },
+  "error": null
+}
+```
+
+| 필드 | 설명 |
+| --- | --- |
+| level / title / xp / currentLevelXp / nextLevelXp / progress / streak | `GET /api/me/stats` 와 같은 값과 계산입니다. 최고 직급이면 `nextLevelXp` 는 `null` |
+| completedMissionCount | 완료한 미션 총 개수 |
+| acceptedAnswerCount | 내가 쓴 댓글 중 채택된 수 (`GET /api/community/me/summary` 의 `acceptedCount` 와 같은 값) |
+| weekRecords | 이번 주(한국 시간, 월요일 시작) 월~일 7일. `hasDiary` 는 그날 일기가 있는지이고, 오늘 이후 날짜는 항상 `false` |
 
 ## GET /api/me/stats
 
