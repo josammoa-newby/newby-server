@@ -47,17 +47,28 @@ function optionalAnswer(value: unknown, label: string): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-// 닉네임: 앞뒤 공백 제거 후 1~20자, 제어문자(줄바꿈, 탭 포함) 금지. 빈 문자열이나 null 은 null(닉네임 없음).
-const NICKNAME_MAX = 20;
+// 짧은 한 줄 텍스트(닉네임, 상태 메시지): 앞뒤 공백 제거 후 1~max자, 제어문자(줄바꿈, 탭 포함) 금지.
+// 빈 문자열이나 null 은 null(값 없음). 닉네임과 상태 메시지가 같은 규칙을 쓴다.
 const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/;
 
-export function validateNickname(value: unknown): string | null {
+function validateShortText(value: unknown, label: string, topic: string, max: number): string | null {
   if (value === undefined || value === null) return null;
-  if (typeof value !== 'string') invalid('닉네임 값이 올바르지 않아요');
-  if (CONTROL_CHARS.test(value)) invalid('닉네임에 사용할 수 없는 문자가 있어요');
+  if (typeof value !== 'string') invalid(`${label} 값이 올바르지 않아요`);
+  if (CONTROL_CHARS.test(value)) invalid(`${label}에 사용할 수 없는 문자가 있어요`);
   const trimmed = value.trim();
-  if (trimmed.length > NICKNAME_MAX) invalid(`닉네임은 ${NICKNAME_MAX}자 이하로 입력해주세요`);
+  if (trimmed.length > max) invalid(`${topic} ${max}자 이하로 입력해주세요`);
   return trimmed === '' ? null : trimmed;
+}
+
+const NICKNAME_MAX = 20;
+export const STATUS_MESSAGE_MAX = 30;
+
+export function validateNickname(value: unknown): string | null {
+  return validateShortText(value, '닉네임', '닉네임은', NICKNAME_MAX);
+}
+
+export function validateStatusMessage(value: unknown): string | null {
+  return validateShortText(value, '상태 메시지', '상태 메시지는', STATUS_MESSAGE_MAX);
 }
 
 export function validateUsername(value: unknown): string {
@@ -138,13 +149,14 @@ export function validateRefresh(body: unknown): RefreshInput {
 export interface ProfileUpdateInput {
   name?: string;
   nickname?: string | null;
+  statusMessage?: string | null;
   job?: string | null;
   workStyle?: string | null;
   bossStyle?: string | null;
   marketingAgreed?: boolean;
 }
 
-export const PROFILE_UPDATABLE_FIELDS = ['name', 'nickname', 'job', 'workStyle', 'bossStyle', 'marketingAgreed'] as const;
+export const PROFILE_UPDATABLE_FIELDS = ['name', 'nickname', 'statusMessage', 'job', 'workStyle', 'bossStyle', 'marketingAgreed'] as const;
 
 export function validateProfileUpdate(body: unknown): ProfileUpdateInput {
   const b = asObject(body);
@@ -171,6 +183,7 @@ export function validateProfileUpdate(body: unknown): ProfileUpdateInput {
   }
 
   if ('nickname' in b) update.nickname = validateNickname(b.nickname);
+  if ('statusMessage' in b) update.statusMessage = validateStatusMessage(b.statusMessage);
 
   // 선택 항목은 null(또는 빈 문자열)로 보내면 값을 비운다.
   if ('job' in b) update.job = optionalAnswer(b.job, '직무');
