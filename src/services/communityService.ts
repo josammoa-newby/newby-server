@@ -9,6 +9,8 @@ const deps: CommunityDeps = {
   listSince: repo.listSince,
   findDetail: repo.findDetail,
   postExists: repo.postExists,
+  findPostMeta: repo.findPostMeta,
+  isBookmarked: repo.isBookmarked,
   insertPost: repo.insertPost,
   updateOwned: repo.updateOwned,
   deleteOwned: repo.deleteOwned,
