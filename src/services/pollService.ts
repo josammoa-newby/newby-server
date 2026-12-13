@@ -9,11 +9,13 @@ const flow = createPollFlow({
   findByDate: repo.findByDate,
   listRecentQuestions: repo.listRecentQuestions,
   insertIfAbsent: repo.insertIfAbsent,
-  generate: (recent, date) => generatePoll(recent, getOpenAiClient, { topic: pickTopicSeed(date) }),
+  generate: (recent, date, report) =>
+    generatePoll(recent, getOpenAiClient, { topic: pickTopicSeed(date), onAttempts: report }),
   findVote: repo.findVote,
   upsertVote: repo.upsertVote,
   countVotes: repo.countVotes,
   now: () => new Date(),
+  info: (message) => console.log(message),
   warn: (message) => console.warn(message),
 });
 

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import {
   buildPollContent,
+  buildPollSystemPrompt,
+  checkQuestion,
   CALL_TIMEOUT_MS,
   generatePoll,
   getPollSchema,
@@ -33,6 +35,7 @@ function makeDeps(overrides: Partial<PollDeps> = {}, startAt = '2026-12-14T03:00
     generateCalls: 0,
     inserts: 0,
     warns: [] as string[],
+    infos: [] as string[],
     nowIso: startAt,
   };
   const deps: PollDeps = {
@@ -59,6 +62,7 @@ function makeDeps(overrides: Partial<PollDeps> = {}, startAt = '2026-12-14T03:00
       return counts;
     },
     now: () => new Date(state.nowIso),
+    info: (m) => state.infos.push(m),
     warn: (m) => state.warns.push(m),
     ...overrides,
   };
@@ -507,6 +511,133 @@ describe('저장되는 선택지', () => {
     assert.equal(view.id, 'old');
     assert.deepEqual(view.options.map((o) => o.text), ['구내식당', '외식']);
     assert.equal(state.generateCalls, 0);
+  });
+});
+
+describe('예비 질문 (교체본)', () => {
+  const EXPECTED_FIRST = '퇴근 직전 받은 업무는 그날 안에 끝내는 편인가요?';
+  const EXPECTED_LAST = '팀 분위기를 위해 내 의견을 양보한 적이 있나요?';
+
+  it('24개 모두 validateQuestion 을 통과하고 서로 다르며 선택지 나열 패턴이 없다', () => {
+    assert.equal(FALLBACK_POLLS.length, 24);
+    assert.equal(FALLBACK_POLLS[0].question, EXPECTED_FIRST);
+    assert.equal(FALLBACK_POLLS[23].question, EXPECTED_LAST);
+    const seen = new Set<string>();
+    for (const p of FALLBACK_POLLS) {
+      assert.equal(validateQuestion(p.question), p.question, p.question);
+      assert.ok(!/\bvs\b|또는|혹은|아니면/i.test(p.question), p.question);
+      assert.ok(p.question.endsWith('?'));
+      seen.add(p.question);
+    }
+    assert.equal(seen.size, 24);
+  });
+
+  it('질문은 존댓말 의문형(~가요?, ~나요?)이다', () => {
+    for (const p of FALLBACK_POLLS) assert.match(p.question, /(가요|나요)\?$/, p.question);
+  });
+});
+
+describe('프롬프트 지시', () => {
+  const prompt = buildPollSystemPrompt();
+
+  it('새 예시 문장과 존댓말 의문형 통일 지시가 있다', () => {
+    assert.ok(prompt.includes('퇴근 직전 받은 업무는 그날 안에 끝내는 편인가요?'));
+    assert.ok(prompt.includes('존댓말 의문형으로 통일'));
+    assert.ok(!prompt.includes('야근해서라도'));
+  });
+
+  it('옳고 그름이 있는 질문 금지와 선호·습관 질문 지시가 있다', () => {
+    assert.ok(prompt.includes('더 바람직해 보이는 질문(옳고 그름이 있는 질문)은 만들지 않는다'));
+    assert.ok(prompt.includes('사람마다 답이 갈리는 일상적인 선호와 습관'));
+  });
+
+  it('최근 질문 회피가 소재, 문장 구조, 핵심 표현까지 요구하고 주제 안에서 다른 구체 상황을 고르게 한다', () => {
+    assert.ok(prompt.includes('소재뿐 아니라 문장 구조와 핵심 표현'));
+    assert.ok(prompt.includes('동료와 업무 외 이야기'));
+    assert.ok(prompt.includes('퇴근 후 연락'));
+    assert.ok(prompt.includes('서로 다른 구체적인 상황 하나를 골라'));
+  });
+
+  it('기존 금지 주제와 선택지 나열 금지, 길이·물음표 규칙이 그대로 있다', () => {
+    for (const word of ['정치', '종교', '성별', '외모', '특정 회사나 실존 인물', 'A vs B', '8자 이상 60자 이하', '물음표(?)']) {
+      assert.ok(prompt.includes(word), word);
+    }
+  });
+});
+
+describe('생성 로그', () => {
+  it('checkQuestion 은 사유 코드를 돌려준다', () => {
+    const code = (v: unknown) => (checkQuestion(v) as { reject?: string }).reject;
+    assert.equal(code(1), 'not_string');
+    assert.equal(code('가\n나다라마바사?'), 'control_char');
+    assert.equal(code('짧다?'), 'too_short');
+    assert.equal(code(`${'가'.repeat(60)}?`), 'too_long');
+    assert.equal(code('물음표가 없는 문장입니다'), 'no_question_mark');
+    assert.equal(code('팀과 먹을까 vs 혼자 먹을까?'), 'choice_list');
+    assert.deepEqual(checkQuestion(' 괜찮은 질문입니다? '), { text: '괜찮은 질문입니다?' });
+  });
+
+  async function run(...answers: (string | Error | 'hang')[]) {
+    const { client } = clientReturning(...answers);
+    let attempts: string[] = [];
+    const result = await generatePoll([GOOD.question], () => client, { callTimeoutMs: 20, onAttempts: (a) => (attempts = a) });
+    return { result, attempts };
+  }
+
+  it('시도별 결과 코드: 형식 거부 사유, 타임아웃, 예외 종류, 성공', async () => {
+    const dup = JSON.stringify({ question: GOOD.question });
+    const noMark = JSON.stringify({ question: '물음표가 없는 문장입니다' });
+    const a = await run(noMark, 'not json', goodJson.replace('점심은', '회의는'));
+    assert.deepEqual(a.attempts, ['invalid:no_question_mark', 'invalid:not_json', 'ok']);
+    assert.ok(a.result);
+    const b = await run('hang', new AppError(502, 'AI_UNAVAILABLE', '비밀 메시지'), dup);
+    assert.deepEqual(b.attempts, ['timeout', 'error:AI_UNAVAILABLE', 'invalid:duplicate_recent']);
+    assert.equal(b.result, null);
+    const c = await run(new Error('내용'));
+    assert.deepEqual(c.attempts, ['error:Error', 'error:Error', 'error:Error']);
+  });
+
+  it('전체 시간을 다 쓰면 budget_exhausted', async () => {
+    const { client } = clientReturning('not json');
+    let attempts: string[] = [];
+    let t = 0;
+    await generatePoll([], () => client, { totalTimeoutMs: 100, now: () => (t += 60), onAttempts: (a) => (attempts = a) });
+    assert.equal(attempts.at(-1), 'budget_exhausted');
+  });
+
+  it('한 줄 로그에 source, 시도 횟수, 결과 코드가 있고 질문 본문은 없다 (llm)', async () => {
+    const secret = '비밀스러운 질문 본문입니다?';
+    const { state, deps } = makeDeps({
+      generate: async (_r, _d, report) => {
+        report?.(['invalid:choice_list', 'ok']);
+        return { question: secret };
+      },
+    });
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(state.infos.length, 1);
+    assert.equal(state.warns.length, 0);
+    assert.equal(state.infos[0], '[poll] date=2026-12-14 source=llm attempts=2 results=invalid:choice_list,ok');
+    assert.ok(!state.infos[0].includes(secret));
+  });
+
+  it('fallback 로그: source=fallback, 시도별 결과, 질문 본문 없음', async () => {
+    const { state, deps } = makeDeps({
+      generate: async (_r, _d, report) => {
+        report?.(['timeout', 'error:AI_UNAVAILABLE', 'invalid:no_question_mark']);
+        return null;
+      },
+    });
+    const view = await createPollFlow(deps).getToday('u1');
+    assert.equal(state.warns.length, 1);
+    assert.equal(state.warns[0], '[poll] date=2026-12-14 source=fallback attempts=3 results=timeout,error:AI_UNAVAILABLE,invalid:no_question_mark');
+    for (const line of [...state.warns, ...state.infos]) assert.ok(!line.includes(view.question));
+    assert.ok(!state.warns[0].includes('?'));
+  });
+
+  it('시도 기록이 없는 생성기는 results=- 로 남는다', async () => {
+    const { state, deps } = makeDeps({ generate: async () => null });
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(state.warns[0], '[poll] date=2026-12-14 source=fallback attempts=0 results=-');
   });
 });
 

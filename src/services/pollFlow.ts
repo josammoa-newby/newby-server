@@ -11,11 +11,13 @@ export interface PollDeps {
   // poll_date 가 이미 있으면 아무것도 하지 않는다 (on conflict do nothing)
   insertIfAbsent(poll: Omit<PollRecord, 'id'>): Promise<void>;
   // 실패하면 null. 던지지 않는다.
-  generate(recentQuestions: string[], date: string): Promise<PollContent | null>;
+  // report 로 시도별 결과 코드를 받는다. (로그용, 선택)
+  generate(recentQuestions: string[], date: string, report?: (attempts: string[]) => void): Promise<PollContent | null>;
   findVote(pollId: string, userId: string): Promise<PollChoice | null>;
   upsertVote(pollId: string, userId: string, choice: PollChoice): Promise<void>;
   countVotes(pollId: string): Promise<VoteCounts>;
   now(): Date;
+  info(message: string): void;
   warn(message: string): void;
 }
 
@@ -33,13 +35,19 @@ export function createPollFlow(deps: PollDeps): PollFlow {
     if (existing) return existing;
 
     const recent = await deps.listRecentQuestions(addDays(date, -RECENT_DAYS), date);
-    let content = await deps.generate(recent, date);
+    let attempts: string[] = [];
+    let content = await deps.generate(recent, date, (a) => {
+      attempts = a;
+    });
     let source: PollRecord['source'] = 'llm';
     if (!content) {
-      deps.warn('[poll] LLM 질문 생성 실패, 예비 질문 사용');
       content = pickFallback(date, recent);
       source = 'fallback';
     }
+    // 한 줄 로그: 최종 source, 시도 횟수, 시도별 결과 코드. 질문 본문과 사용자 정보는 넣지 않는다.
+    const line = `[poll] date=${date} source=${source} attempts=${attempts.length} results=${attempts.join(',') || '-'}`;
+    if (source === 'fallback') deps.warn(line);
+    else deps.info(line);
     await deps.insertIfAbsent({
       pollDate: date,
       question: content.question,
