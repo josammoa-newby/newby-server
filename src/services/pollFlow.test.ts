@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { generatePoll, parsePoll } from '../ai/dailyPoll.js';
+import { describe, it, mock } from 'node:test';
+import {
+  buildPollContent,
+  CALL_TIMEOUT_MS,
+  generatePoll,
+  parsePoll,
+  pickTopicSeed,
+  TOPIC_SEEDS,
+  TOTAL_TIMEOUT_MS,
+} from '../ai/dailyPoll.js';
 import type { PollContent } from '../ai/dailyPoll.js';
 import type { OpenAiClient } from '../ai/openai.js';
 import { AppError } from '../lib/AppError.js';
@@ -246,6 +254,144 @@ describe('LLM 호출 (generatePoll)', () => {
     assert.match(params.messages[0].text, /어제 질문입니다/);
     assert.equal(params.schemaName, 'daily_poll');
     assert.equal(params.reasoningEffort, 'low');
+  });
+});
+
+describe('시간 제한 (가짜 시계)', () => {
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  it('기본값: 호출 6초, 전체 10초', () => {
+    assert.equal(CALL_TIMEOUT_MS, 6_000);
+    assert.equal(TOTAL_TIMEOUT_MS, 10_000);
+  });
+
+  it('첫 호출이 6초 넘게 지연 → 남은 4초로 재시도 → 그래도 실패 → null (전체 10초 이내)', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let clock = 0;
+    const timeouts: number[] = [];
+    const client: OpenAiClient = {
+      async generateJson(params) {
+        timeouts.push(params.timeoutMs);
+        return new Promise<string>(() => {});
+      },
+    };
+    let result: PollContent | null | undefined;
+    const run = generatePoll([], () => client, { now: () => clock }).then((r) => {
+      result = r;
+    });
+    await flush();
+    assert.deepEqual(timeouts, [6_000]);
+    clock += 6_000;
+    t.mock.timers.tick(6_000);
+    await flush();
+    assert.deepEqual(timeouts, [6_000, 4_000], '재시도는 남은 시간(4초)만 쓴다');
+    clock += 4_000;
+    t.mock.timers.tick(4_000);
+    await flush();
+    await run;
+    assert.equal(result, null);
+    assert.equal(timeouts.length, 2, '남은 시간이 없으면 더 호출하지 않는다');
+    assert.ok(clock <= TOTAL_TIMEOUT_MS);
+  });
+
+  it('첫 호출이 6초 넘게 지연돼도 재시도가 4초 안에 성공하면 그 결과를 쓴다', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let clock = 0;
+    let calls = 0;
+    const client: OpenAiClient = {
+      async generateJson() {
+        calls += 1;
+        if (calls === 1) return new Promise<string>(() => {});
+        return goodJson;
+      },
+    };
+    let result: PollContent | null | undefined;
+    const run = generatePoll([], () => client, { now: () => clock }).then((r) => {
+      result = r;
+    });
+    await flush();
+    clock += 6_000;
+    t.mock.timers.tick(6_000);
+    await flush();
+    await run;
+    assert.deepEqual(result, GOOD);
+    assert.equal(calls, 2);
+  });
+
+  it('호출이 빨리 실패해도 총 시간은 10초를 넘기지 않는다 (남은 시간이 0 이하면 호출 중단)', async () => {
+    let clock = 0;
+    let calls = 0;
+    const client: OpenAiClient = {
+      async generateJson() {
+        calls += 1;
+        clock += 5_000;
+        throw new Error('boom');
+      },
+    };
+    assert.equal(await generatePoll([], () => client, { now: () => clock }), null);
+    assert.equal(calls, 2);
+    assert.ok(clock <= TOTAL_TIMEOUT_MS);
+  });
+
+  it('타임아웃으로 fallback 이 되면 flow 는 예비 질문을 저장한다', async () => {
+    const { state, deps } = makeDeps({ generate: async () => null });
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(state.polls[0].source, 'fallback');
+  });
+});
+
+describe('주제 씨앗', () => {
+  it('12개 이상이고 서로 다르며 모두 짧은 상수 문자열이다', () => {
+    assert.ok(TOPIC_SEEDS.length >= 12);
+    assert.equal(new Set(TOPIC_SEEDS).size, TOPIC_SEEDS.length);
+    for (const seed of TOPIC_SEEDS) assert.ok(seed.length > 0 && seed.length <= 40 && !/[\u0000-\u001f]/.test(seed));
+  });
+
+  it('같은 날짜는 항상 같은 씨앗', () => {
+    for (const date of ['2026-12-14', '2027-01-01', '2026-02-28']) assert.equal(pickTopicSeed(date), pickTopicSeed(date));
+  });
+
+  it('연속 12일(그 이상)은 모두 다른 씨앗', () => {
+    for (const start of ['2026-12-14', '2026-12-31', '2027-02-20']) {
+      const picked = Array.from({ length: TOPIC_SEEDS.length }, (_, i) => pickTopicSeed(addDays(start, i)));
+      assert.equal(new Set(picked).size, TOPIC_SEEDS.length, start);
+      assert.equal(new Set(picked.slice(0, 12)).size, 12);
+    }
+  });
+
+  it('프롬프트에 오늘의 주제 방향이 들어가고, 씨앗이 없으면 줄 자체가 없다', () => {
+    const seed = pickTopicSeed('2026-12-14');
+    assert.match(buildPollContent(['어제 질문'], seed), new RegExp(`^오늘의 주제 방향: ${seed.replace(/[()]/g, '\\$&')}\n`));
+    assert.ok(!buildPollContent(['어제 질문']).includes('오늘의 주제 방향'));
+  });
+
+  it('generatePoll 이 LLM 요청 본문에 씨앗과 최근 질문을 함께 넣는다', async () => {
+    let text = '';
+    let instructions = '';
+    const client: OpenAiClient = {
+      async generateJson(p) {
+        text = p.messages[0].text;
+        instructions = p.instructions;
+        return goodJson;
+      },
+    };
+    await generatePoll(['어제 질문입니다'], () => client, { topic: pickTopicSeed('2026-12-14') });
+    assert.ok(text.includes(`오늘의 주제 방향: ${pickTopicSeed('2026-12-14')}`));
+    assert.ok(text.includes('어제 질문입니다'));
+    for (const word of ['정치', '종교', '성별', '외모', '실존 인물']) assert.ok(instructions.includes(word), word);
+  });
+
+  it('flow 가 LLM 호출에 오늘 날짜를 넘긴다', async () => {
+    const { deps } = makeDeps();
+    let seen = '';
+    deps.generate = async (_recent, date) => {
+      seen = date;
+      return GOOD;
+    };
+    await createPollFlow(deps).getToday('u1');
+    assert.equal(seen, '2026-12-14');
   });
 });
 

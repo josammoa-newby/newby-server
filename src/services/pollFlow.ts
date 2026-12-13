@@ -11,7 +11,7 @@ export interface PollDeps {
   // poll_date 가 이미 있으면 아무것도 하지 않는다 (on conflict do nothing)
   insertIfAbsent(poll: Omit<PollRecord, 'id'>): Promise<void>;
   // 실패하면 null. 던지지 않는다.
-  generate(recentQuestions: string[]): Promise<PollContent | null>;
+  generate(recentQuestions: string[], date: string): Promise<PollContent | null>;
   findVote(pollId: string, userId: string): Promise<PollChoice | null>;
   upsertVote(pollId: string, userId: string, choice: PollChoice): Promise<void>;
   countVotes(pollId: string): Promise<VoteCounts>;
@@ -33,7 +33,7 @@ export function createPollFlow(deps: PollDeps): PollFlow {
     if (existing) return existing;
 
     const recent = await deps.listRecentQuestions(addDays(date, -RECENT_DAYS), date);
-    let content = await deps.generate(recent);
+    let content = await deps.generate(recent, date);
     let source: PollRecord['source'] = 'llm';
     if (!content) {
       deps.warn('[poll] LLM 질문 생성 실패, 예비 질문 사용');

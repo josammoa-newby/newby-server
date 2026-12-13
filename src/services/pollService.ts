@@ -1,4 +1,4 @@
-import { generatePoll } from '../ai/dailyPoll.js';
+import { generatePoll, pickTopicSeed } from '../ai/dailyPoll.js';
 import { getOpenAiClient } from '../ai/openai.js';
 import * as repo from '../repositories/pollRepository.js';
 import { createPollFlow } from './pollFlow.js';
@@ -9,7 +9,7 @@ const flow = createPollFlow({
   findByDate: repo.findByDate,
   listRecentQuestions: repo.listRecentQuestions,
   insertIfAbsent: repo.insertIfAbsent,
-  generate: (recent) => generatePoll(recent, getOpenAiClient),
+  generate: (recent, date) => generatePoll(recent, getOpenAiClient, { topic: pickTopicSeed(date) }),
   findVote: repo.findVote,
   upsertVote: repo.upsertVote,
   countVotes: repo.countVotes,
