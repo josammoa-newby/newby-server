@@ -334,7 +334,7 @@ Invoke-RestMethod "http://localhost:3000/api/me/stats" -Headers @{ Authorization
 | streak | 연속 기록 일수. 어제도 오늘도 활동이 없으면 0 |
 | lastActiveDate | 마지막으로 활동한 날 `YYYY-MM-DD` (없으면 `null`) |
 
-경험치는 일기 작성(하루 첫 일기 +10)과 미션 완료(미션마다 xp)로 오르고, 되돌리면 같은 만큼 내려갑니다.
+경험치는 일기 작성(그날 첫 일기 +20)과 미션 완료(미션마다 xp)로 오르고, 되돌리면 같은 만큼 내려갑니다.
 
 실패 (401) — 토큰이 없거나 유효하지 않은 경우 (`UNAUTHORIZED`)
 
@@ -770,6 +770,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/messages/$message
 {
   "id": "6f2a...",
   "date": "2026-11-12",
+  "title": "첫 회의 발언",
   "content": "오늘은 처음으로 회의에서 의견을 말했다. 긴장했지만 끝나고 나니 뿌듯했다.",
   "mood": "뿌듯",
   "source": "manual",
@@ -780,12 +781,15 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/messages/$message
 }
 ```
 
+`title` 은 제목이고 없으면 `null` 입니다. (예전에 쓴 일기는 모두 `null`)
+
 `analysis` 는 AI 분석 결과이고, 아직 분석하지 않았거나 `content`/`mood` 가 수정돼 비워졌으면 `null` 입니다. 모양은 아래 `POST /api/diaries/:id/analyze` 를 보세요. 분석을 저장하면 `updatedAt` 도 함께 갱신됩니다.
 
 ### POST /api/diaries
 
 | 필드 | 필수 | 규칙 |
 | --- | --- | --- |
+| title | | 앞뒤 공백 제거 후 1~50자. 빈 문자열이나 `null` 이면 제목 없음(`null`). 50자를 넘으면 400 |
 | content | O | 앞뒤 공백 제거 후 1~2000자 |
 | date | | `YYYY-MM-DD`. 없으면 한국 시간 기준 오늘 |
 | mood | | 20자 이하 문자열. 빈 문자열이면 `null` |
@@ -799,7 +803,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/diaries" `
   -Body ([Text.Encoding]::UTF8.GetBytes($body))
 ```
 
-성공 (201) — 일기 객체에 `reward` 가 더해집니다. 경험치 +10 을 받았으면 지급 결과(`{ stats, gainedXp, leveledUp }`, `stats` 는 `GET /api/me/stats` 와 같은 모양)이고, 아니면 `null` 입니다.
+성공 (201) — 일기 객체에 `reward` 가 더해집니다. 경험치 +20 을 받았으면 지급 결과(`{ stats, gainedXp, leveledUp }`, `stats` 는 `GET /api/me/stats` 와 같은 모양)이고, 아니면 `null` 입니다.
 
 - 경험치는 **날짜가 한국 시간 기준 오늘이고, 그날 아직 경험치를 받은 일기가 없을 때만** 지급됩니다.
 - **과거나 미래 날짜로 쓴 일기는 저장만 되고 `reward` 는 항상 `null`** 입니다. 경험치와 연속 기록도 오르지 않습니다.
@@ -817,27 +821,51 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/diaries" `
 
 성공 (200) — 일기 객체 배열. 날짜 내림차순이고, 같은 날은 최근에 쓴 것이 먼저입니다.
 
+### GET /api/diaries/calendar
+
+월 캘린더용 요약입니다. 일기가 있는 날짜와 그날의 일기 개수만 돌려주고, `content` 와 `analysis` 는 포함하지 않습니다.
+
+| 쿼리 | 필수 | 설명 |
+| --- | --- | --- |
+| from | O | 시작 날짜 `YYYY-MM-DD` (포함) |
+| to | O | 끝 날짜 `YYYY-MM-DD` (포함). 양 끝을 포함해 최대 62일 |
+
+```powershell
+Invoke-RestMethod -Uri "http://localhost:3000/api/diaries/calendar?from=2026-11-01&to=2026-11-30" `
+  -Headers @{ Authorization = "Bearer $token" }
+```
+
+성공 (200) — 일기가 있는 날짜만, 날짜 오름차순입니다. 없는 날짜는 들어 있지 않습니다.
+
+```json
+{ "success": true, "data": [ { "date": "2026-11-03", "count": 1 }, { "date": "2026-11-12", "count": 2 } ], "error": null }
+```
+
+실패 (400) `VALIDATION_ERROR` — `from`/`to` 가 없거나 형식이 틀림, `from` 이 `to` 보다 이후, 기간이 62일 초과
+
 ### GET /api/diaries/:id
 
 성공 (200) — 일기 객체. 실패 (404) `DIARY_NOT_FOUND`
 
 ### PATCH /api/diaries/:id
 
-보낸 필드(`date`, `content`, `mood`)만 수정되고 최소 1개는 있어야 합니다. 응답 형식은 그대로(일기 객체)입니다. 규칙은 작성과 같습니다. `mood` 에 `null` 이나 빈 문자열을 보내면 지웁니다.
+보낸 필드(`date`, `title`, `content`, `mood`)만 수정되고 최소 1개는 있어야 합니다. 응답 형식은 그대로(일기 객체)입니다. 규칙은 작성과 같습니다. `mood` 에 `null` 이나 빈 문자열을 보내면 지웁니다.
 
-**`content` 나 `mood` 의 값이 실제로 바뀌면 `analysis` 가 `null` 로 초기화됩니다.** 같은 값을 다시 보내거나 `date` 만 바꾸면 분석이 유지됩니다.
+`title` 은 `null` 이나 빈 문자열을 보내면 제목을 지웁니다.
+
+**`content` 나 `mood` 의 값이 실제로 바뀌면 `analysis` 가 `null` 로 초기화됩니다.** 같은 값을 다시 보내거나 `date`, `title` 만 바꾸면 분석이 유지됩니다.
 
 **날짜(`date`)가 실제로 바뀌면 경험치가 다시 계산됩니다.** (`content`, `mood` 만 수정하면 경험치는 그대로)
 
-- 경험치를 받은 일기의 날짜를 바꾸면 받은 경험치(10)를 회수합니다. 연속 기록은 되돌리지 않습니다.
-- 새 날짜가 한국 시간 기준 오늘이고 그날 경험치를 받은 일기가 없으면 다시 +10 이 지급됩니다.
+- 경험치를 받은 일기의 날짜를 바꾸면 받은 경험치를 회수합니다. 회수하는 양은 그 일기가 받은 만큼입니다. (예전에 쓴 일기는 10, 지금부터 쓰는 일기는 20) 연속 기록은 되돌리지 않습니다.
+- 새 날짜가 한국 시간 기준 오늘이고 그날 경험치를 받은 일기가 없으면 다시 +20 이 지급됩니다.
 - 응답에는 `reward` 가 없습니다. 바뀐 경험치는 `GET /api/me/stats` 로 확인합니다.
 
 성공 (200) — 수정된 일기 객체. 실패 (400) `VALIDATION_ERROR`, (404) `DIARY_NOT_FOUND`
 
 ### DELETE /api/diaries/:id
 
-성공 (200) — `{ "id": "..." }`. **경험치를 받은 일기를 지울 때만** 그 일기가 받은 만큼(10) 회수됩니다. 경험치를 받지 않은 일기(같은 날 두 번째 일기, 과거·미래 날짜 일기 등)를 지워도 경험치는 그대로입니다. 경험치는 0 아래로 내려가지 않고, 연속 기록은 되돌리지 않습니다. 실패 (404) `DIARY_NOT_FOUND`
+성공 (200) — `{ "id": "..." }`. **경험치를 받은 일기를 지울 때만** 그 일기가 받은 만큼 회수됩니다. (예전에 쓴 일기는 10, 지금부터 쓰는 일기는 20) 경험치를 받지 않은 일기(같은 날 두 번째 일기, 과거·미래 날짜 일기 등)를 지워도 경험치는 그대로입니다. 경험치는 0 아래로 내려가지 않고, 연속 기록은 되돌리지 않습니다. 실패 (404) `DIARY_NOT_FOUND`
 
 ### POST /api/diaries/:id/analyze
 

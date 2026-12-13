@@ -1,4 +1,5 @@
 -- Newby: 일기 XP 지급/회수 함수 (create_diary, delete_diary, move_diary_date)
+-- 주의: 008_diary_title.sql 을 적용한 뒤에는 이 파일을 다시 실행하지 말 것. (인자 6개짜리 create_diary 가 다시 생겨 오버로드가 되고, 지급량이 10 으로 돌아간다)
 -- Supabase SQL Editor 에서 실행합니다. (여러 번 실행해도 안전하도록 create or replace 로 작성)
 --
 -- 선행 조건: 006_diary_xp.sql 이 적용되어 있어야 한다. (diaries.xp_awarded 와 유니크 인덱스)

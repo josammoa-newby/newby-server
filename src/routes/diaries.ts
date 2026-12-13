@@ -5,6 +5,7 @@ import * as diaryAnalysisService from '../services/diaryAnalysisService.js';
 import * as diaryService from '../services/diaryService.js';
 import {
   validateAnalyzeBody,
+  validateDiaryCalendarQuery,
   validateDiaryCreate,
   validateDiaryId,
   validateDiaryListQuery,
@@ -24,6 +25,12 @@ router.post('/', async (req, res) => {
 router.get('/', async (req, res) => {
   const query = validateDiaryListQuery(req.query);
   sendSuccess(res, await diaryService.list(req.user!.id, query));
+});
+
+// 반드시 '/:id' 보다 먼저 등록한다. (아니면 'calendar' 가 일기 id 로 해석된다)
+router.get('/calendar', async (req, res) => {
+  const query = validateDiaryCalendarQuery(req.query);
+  sendSuccess(res, await diaryService.calendar(req.user!.id, query));
 });
 
 router.get('/:id', async (req, res) => {

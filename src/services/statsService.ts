@@ -18,7 +18,7 @@ export interface AwardResult {
 
 // 경험치 지급 사유별 기본값 (미션은 미션마다 xp 값을 쓴다)
 export const XP_REWARD = {
-  diary: 10,
+  diary: 20, // 참고용. 실제 지급량은 DB 함수 diary_xp_reward() 가 정한다 (supabase/008_diary_title.sql)
   answerAccepted: 30,
 } as const;
 
