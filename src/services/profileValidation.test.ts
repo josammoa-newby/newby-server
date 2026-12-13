@@ -78,3 +78,21 @@ describe('validateProfileUpdate', () => {
     rejects({ marketingAgreed: null });
   });
 });
+
+describe('nickname 검증', () => {
+  it('nickname 만 보내도 통과하고 앞뒤 공백을 제거한다', () => {
+    assert.deepEqual(validateProfileUpdate({ nickname: '  뉴비  ' }), { nickname: '뉴비' });
+  });
+  it('빈 문자열과 null 은 null (닉네임 없음)', () => {
+    assert.deepEqual(validateProfileUpdate({ nickname: '' }), { nickname: null });
+    assert.deepEqual(validateProfileUpdate({ nickname: '   ' }), { nickname: null });
+    assert.deepEqual(validateProfileUpdate({ nickname: null }), { nickname: null });
+  });
+  it('20자는 통과하고 21자는 400', () => {
+    assert.deepEqual(validateProfileUpdate({ nickname: '가'.repeat(20) }), { nickname: '가'.repeat(20) });
+    rejects({ nickname: '가'.repeat(21) });
+  });
+  it('제어문자와 문자열이 아닌 값은 400', () => {
+    for (const nickname of ['줄\n바꿈', '탭\t', '널\u0000', '삭제\u007f', 5, true, []]) rejects({ nickname });
+  });
+});
