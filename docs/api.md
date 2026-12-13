@@ -784,7 +784,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/messages/$message
 | cursor | 이전 응답의 `nextCursor` 를 그대로 보냅니다 (`latest` 에서만). 서버가 만든 불투명 문자열이니 해석하지 마세요. 잘못된 값은 400 |
 
 - **latest**: 최신순(`createdAt` 내림차순). 다음 페이지가 있으면 `nextCursor` 가 문자열이고, 마지막 페이지면 `null` 입니다.
-- **popular**: 최근 14일 글만, 점수(반응 수 + 댓글 수 × 2) 높은 순(같으면 최신순), 최대 30개. `limit`, `cursor` 는 무시되고 `nextCursor` 는 항상 `null` 입니다.
+- **popular**: 최근 14일 글만, 점수(반응 수 + 댓글 수 × 2) 높은 순(같으면 최신순), 최대 30개. `limit` 과 유효한 `cursor` 는 무시되고 `nextCursor` 는 항상 `null` 입니다. 다만 형식이 틀린 `cursor` 는 `latest` 와 똑같이 400 `VALIDATION_ERROR` 입니다.
 
 ```powershell
 Invoke-RestMethod -Uri "http://localhost:3000/api/community/posts?sort=latest&limit=20" `
