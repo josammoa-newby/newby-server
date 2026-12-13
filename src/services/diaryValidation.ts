@@ -1,6 +1,7 @@
 import { AppError } from '../lib/AppError.js';
 
 export const MAX_CONTENT = 2000;
+export const MAX_TITLE = 50;
 export const MAX_MOOD = 20;
 export const DEFAULT_LIMIT = 30;
 export const MAX_LIMIT = 100;
@@ -8,8 +9,11 @@ export const MAX_LIMIT = 100;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const MAX_CALENDAR_DAYS = 62;
+
 export interface DiaryCreateInput {
   date: string;
+  title: string | null;
   content: string;
   mood: string | null;
   source: 'manual' | 'ai_message';
@@ -18,6 +22,7 @@ export interface DiaryCreateInput {
 
 export interface DiaryPatchInput {
   date?: string;
+  title?: string | null;
   content?: string;
   mood?: string | null;
 }
@@ -64,6 +69,15 @@ function readContent(value: unknown): string {
   return trimmed;
 }
 
+// 제목: 없거나 null 이거나 공백뿐이면 null. 아니면 앞뒤 공백을 제거한 1~50자.
+function readTitle(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') invalid('title 은 문자열이어야 합니다.');
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_TITLE) invalid(`title 은 ${MAX_TITLE}자 이하여야 합니다.`);
+  return trimmed || null;
+}
+
 function readMood(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') invalid('mood 는 문자열이어야 합니다.');
@@ -83,6 +97,7 @@ export function validateDiaryCreate(body: unknown): DiaryCreateInput {
   }
   return {
     date: body.date === undefined ? todayKst() : readDate(body.date),
+    title: readTitle(body.title),
     content: readContent(body.content),
     mood: readMood(body.mood),
     source,
@@ -94,9 +109,10 @@ export function validateDiaryPatch(body: unknown): DiaryPatchInput {
   if (!isObject(body)) invalid('요청 본문이 올바르지 않습니다.');
   const patch: DiaryPatchInput = {};
   if (body.date !== undefined) patch.date = readDate(body.date);
+  if (body.title !== undefined) patch.title = readTitle(body.title);
   if (body.content !== undefined) patch.content = readContent(body.content);
   if (body.mood !== undefined) patch.mood = readMood(body.mood);
-  if (Object.keys(patch).length === 0) invalid('수정할 항목(date, content, mood)이 없습니다.');
+  if (Object.keys(patch).length === 0) invalid('수정할 항목(date, title, content, mood)이 없습니다.');
   return patch;
 }
 
@@ -121,6 +137,28 @@ export function validateDiaryListQuery(query: unknown): DiaryListQuery {
     result.limit = n;
   }
   return result;
+}
+
+export interface DiaryCalendarQuery {
+  from: string;
+  to: string;
+}
+
+function dayNumber(date: string): number {
+  return Math.floor(new Date(`${date}T00:00:00Z`).getTime() / 86_400_000);
+}
+
+// GET /api/diaries/calendar. from, to 는 필수이고 양 끝을 포함해 최대 MAX_CALENDAR_DAYS 일.
+export function validateDiaryCalendarQuery(query: unknown): DiaryCalendarQuery {
+  const q = isObject(query) ? query : {};
+  if (q.from === undefined || q.to === undefined) invalid('from 과 to 가 필요합니다.');
+  const from = readDate(q.from, 'from');
+  const to = readDate(q.to, 'to');
+  if (from > to) invalid('from 은 to 보다 이후일 수 없습니다.');
+  if (dayNumber(to) - dayNumber(from) + 1 > MAX_CALENDAR_DAYS) {
+    invalid(`조회 기간은 최대 ${MAX_CALENDAR_DAYS}일입니다.`);
+  }
+  return { from, to };
 }
 
 export function validateDiaryId(id: unknown): string {

@@ -24,6 +24,7 @@ function diary(date: string, safetyFlag = false, withAnalysis = true): DiaryRow 
   return {
     id: `d-${date}-${safetyFlag}`,
     date,
+    title: null,
     content: '원문은 AI 로 가지 않는다 SECRET-DIARY-TEXT',
     mood: null,
     source: 'manual',

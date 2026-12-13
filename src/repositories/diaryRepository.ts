@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase.js';
 export interface DiaryRow {
   id: string;
   date: string;
+  title: string | null;
   content: string;
   mood: string | null;
   source: 'manual' | 'ai_message';
@@ -15,11 +16,12 @@ export interface DiaryRow {
 }
 
 // user_id 는 가져오지 않는다. 모든 쿼리는 user_id 로 한정한다. (service role 이라 RLS 가 막아주지 않는다)
-const COLUMNS = 'id, date, content, mood, source, message_id, created_at, updated_at, analysis, analyzed_at';
+const COLUMNS = 'id, date, title, content, mood, source, message_id, created_at, updated_at, analysis, analyzed_at';
 
 export interface NewDiary {
   userId: string;
   date: string;
+  title: string | null;
   content: string;
   mood: string | null;
   source: 'manual' | 'ai_message';
@@ -29,6 +31,7 @@ export interface NewDiary {
 // analysis / analyzed_at 은 content·mood 가 바뀌어 분석을 비울 때만 null 로 쓴다.
 export type DiaryColumns = Partial<{
   date: string;
+  title: string | null;
   content: string;
   mood: string | null;
   analysis: null;
@@ -41,6 +44,7 @@ export async function insert(diary: NewDiary): Promise<DiaryRow> {
     .insert({
       user_id: diary.userId,
       date: diary.date,
+      title: diary.title,
       content: diary.content,
       mood: diary.mood,
       source: diary.source,
@@ -167,6 +171,7 @@ export async function createWithXp(diary: NewDiary): Promise<CreateDiaryResult> 
     p_mood: diary.mood,
     p_source: diary.source,
     p_message_id: diary.messageId,
+    p_title: diary.title,
   });
   if (error) throw error;
   return rpcResult<CreateDiaryResult>(data);
@@ -191,4 +196,21 @@ export async function moveDateWithXp(
   });
   if (error) throw error;
   return data === null ? null : rpcResult<MoveDiaryResult>(data);
+}
+
+// 기간 안의 일기 날짜 목록 (캘린더 요약용). 내용은 가져오지 않는다. 한 번에 최대 CALENDAR_ROW_LIMIT 건.
+export const CALENDAR_ROW_LIMIT = 1000;
+
+export async function listDatesInRange(userId: string, from: string, to: string): Promise<string[]> {
+  const { data, error } = await supabase
+    .from('diaries')
+    .select('date')
+    .eq('user_id', userId)
+    .gte('date', from)
+    .lte('date', to)
+    .order('date', { ascending: true })
+    .limit(CALENDAR_ROW_LIMIT)
+    .returns<{ date: string }[]>();
+  if (error) throw error;
+  return (data ?? []).map((row) => row.date);
 }

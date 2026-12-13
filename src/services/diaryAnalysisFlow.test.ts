@@ -30,6 +30,7 @@ function diaryRow(overrides: Partial<DiaryRow> = {}): DiaryRow {
   return {
     id: DIARY_ID,
     date: '2026-11-12',
+    title: null,
     content: CONTENT,
     mood: '뿌듯',
     source: 'manual',
