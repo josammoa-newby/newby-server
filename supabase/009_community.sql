@@ -4,10 +4,12 @@
 -- 실행 순서: 이 파일 전체 실행 -> 맨 아래 notify pgrst, 'reload schema' (파일에 포함됨) -> 서버 배포
 --   (SQL 이 먼저다. 새 서버는 profiles.nickname 컬럼을 select 하므로 컬럼이 없으면 프로필 조회가 모두 실패한다.)
 --
--- RLS: 003_diary_mission.sql 과 같은 방식이다. 모든 테이블에 RLS 를 켜고, 본인 행만 접근하는
---   "<table>_own" 정책(for all to authenticated, auth.uid() = user_id)을 둔다.
---   서버는 service role 로 접근해 RLS 를 우회하고, 글/댓글/반응을 사람들 사이에서 보여주는 일은 서버가 맡는다.
---   그래서 클라이언트가 anon/로그인 키로 직접 조회해도 남의 글, 남의 반응, 남의 댓글은 보이지 않는다.
+-- RLS: 모든 테이블에 RLS 를 켜고, 본인 행만 읽는 "<table>_own" select 정책(for select to authenticated,
+--   auth.uid() = user_id)만 둔다. insert/update/delete 정책은 두지 않는다.
+--   (003_diary_mission.sql 은 for all 이지만, 커뮤니티는 쓰기를 서버만 하도록 더 좁힌다.)
+--   서버는 service role 로 접근해 RLS 를 우회하고, 쓰기와 글/댓글/반응을 사람들 사이에서 보여주는 일을 맡는다.
+--   클라이언트가 로그인 키로 직접 쓰면 서버의 rate limit 과 허용 이모지 목록을 우회할 수 있으므로 막는다.
+--   클라이언트가 직접 조회해도 본인 행만 보이고, 남의 글, 남의 반응, 남의 댓글은 보이지 않는다.
 --   (서버 코드에서도 쓰기와 삭제는 반드시 user_id 로 한정할 것)
 -- profiles 의 nickname 은 기존 profiles 정책(profiles_select_own, profiles_update_own)이 그대로 적용된다.
 
@@ -141,29 +143,28 @@ create trigger comments_single_level
   for each row execute function public.comments_enforce_single_level();
 
 -- ===========================================================================
--- 5. RLS (003_diary_mission.sql 과 같은 방식)
+-- 5. RLS (본인 행 select 만 허용)
 -- ===========================================================================
 alter table public.posts enable row level security;
 alter table public.post_reactions enable row level security;
 alter table public.comments enable row level security;
 
+-- select 만 허용한다. 서버가 service role 로 쓰기를 맡으므로, 클라이언트가 직접 쓰면
+-- rate limit 과 허용 이모지 목록을 우회할 수 있다. (이미 for all 정책을 만든 DB 에서도 drop 후 다시 만든다)
 drop policy if exists "posts_own" on public.posts;
 create policy "posts_own" on public.posts
-  for all to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  for select to authenticated
+  using (auth.uid() = user_id);
 
 drop policy if exists "post_reactions_own" on public.post_reactions;
 create policy "post_reactions_own" on public.post_reactions
-  for all to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  for select to authenticated
+  using (auth.uid() = user_id);
 
 drop policy if exists "comments_own" on public.comments;
 create policy "comments_own" on public.comments
-  for all to authenticated
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  for select to authenticated
+  using (auth.uid() = user_id);
 
 commit;
 
