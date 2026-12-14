@@ -3,6 +3,7 @@ import { scorePersona } from '../persona/scoring.js';
 import * as feedbackRepository from '../repositories/feedbackRepository.js';
 import * as supervisorRepository from '../repositories/supervisorRepository.js';
 import type { SupervisorColumns } from '../repositories/supervisorRepository.js';
+import { removeSupervisor } from './supervisorDeleteFlow.js';
 import { toDetail, toSummary } from './supervisorMapper.js';
 import type { SupervisorDetail, SupervisorSummary } from './supervisorMapper.js';
 import { isUuid, planPatch } from './supervisorValidation.js';
@@ -75,4 +76,8 @@ export async function update(userId: string, id: string, patch: SupervisorPatchI
   const row = await supervisorRepository.updateOwned(userId, id, columns);
   if (!row) throw notFound();
   return toDetail(row, await feedbackRepository.listRecentApplied(row.id));
+}
+
+export async function remove(userId: string, id: string): Promise<{ id: string }> {
+  return removeSupervisor(supervisorRepository, userId, id);
 }
