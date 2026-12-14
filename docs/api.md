@@ -503,6 +503,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/supervisors" `
     "mode": "quick",
     "code": "DCRT",
     "typeName": "레이더형 팀장",
+    "typeKey": "DC",
+    "traits": ["고칠 점은 그 자리에서 바로 말해요", "일을 맡긴 뒤에도 중간중간 확인해요", "보고는 결론부터 듣고 싶어 해요"],
     "scores": {
       "directness": { "score": 80, "letter": "D", "strength": "strong", "consistency": 0.95 },
       "control": { "score": 90, "letter": "C", "strength": "strong", "consistency": 0.95 },
@@ -532,6 +534,18 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/supervisors" `
 - `scores` 는 보정값(`score_adjust`)이 있으면 적용한 값입니다. 측정되지 않은 축(빠른 모드의 `speed`, `stability`)은 `null` 입니다.
 - `needsCheck` 는 응답이 엇갈려(`consistency < 0.5`) 확인이 필요한 축 이름 배열입니다.
 - `recentAdjustments` 는 피드백(`POST /api/messages/:id/feedback`)으로 점수가 보정된(`applied`) 피드백 중 최근 3개의 `{ axis, dir, createdAt }` 입니다. `dir` 은 점수가 이동한 방향(`1` 또는 `-1`)이고, 없으면 빈 배열입니다. 결과 카드에 "최근 피드백으로 조금 더 돌려말형으로 바뀌었어요" 같은 안내를 보여줄 때 쓰세요.
+- `typeKey` 는 `code` 의 앞 두 글자(예: `DC`)로, `typeName` 표의 키와 같은 값입니다. 앞 두 글자 중 `?` 가 있으면 `null` 입니다. 캐릭터 이미지처럼 유형별 에셋을 고를 때 `typeName` 대신 쓰세요.
+- `traits` 는 결과 화면의 "이런 성향이에요"에 보여줄 사용자용 짧은 문장입니다. 저장하지 않고 응답에서 계산하므로 이미 만든 상사에게도 나갑니다. 피드백 보정이 반영된 최종 `code` 의 앞 세 글자로 정해지고, 4번째 글자(warmth)는 쓰지 않습니다. `?` 나 알 수 없는 글자가 있으면 그 줄은 빠지므로 3개 미만일 수 있습니다. AI 프롬프트에는 쓰이지 않습니다(`topRules` 와 별개).
+
+  | 글자 | 문장 |
+  | --- | --- |
+  | 1번째 D | 고칠 점은 그 자리에서 바로 말해요 |
+  | 1번째 I | 고칠 점은 돌려서 은근히 말해요 |
+  | 2번째 C | 일을 맡긴 뒤에도 중간중간 확인해요 |
+  | 2번째 A | 일을 맡기면 끝까지 믿고 기다려요 |
+  | 3번째 R | 보고는 결론부터 듣고 싶어 해요 |
+  | 3번째 P | 보고는 과정부터 차근차근 듣고 싶어 해요 |
+
 - `topRules` 는 뚜렷한 축(`strong`)의 행동 규칙을 우선 최대 3개, 부족하면 약한 축(`mild`)으로 채웁니다. 조합 규칙은 제외됩니다.
 
 실패 (404) — 없는 id, 남의 상사, 잘못된 id 형식은 모두 같은 응답입니다.
@@ -561,6 +575,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/supervisors" `
       "channel": "messenger",
       "code": "DCRT",
       "typeName": "레이더형 팀장",
+      "typeKey": "DC",
       "isDefault": true,
       "createdAt": "2026-10-24T09:00:00.000Z"
     }
@@ -568,6 +583,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/supervisors" `
   "error": null
 }
 ```
+
+- 목록에는 `typeKey` 만 있고 `traits` 는 없습니다. `traits` 는 상세 응답에서만 받으세요.
 
 ## PATCH /api/supervisors/:id
 
