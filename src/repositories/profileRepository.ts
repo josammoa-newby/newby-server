@@ -8,6 +8,8 @@ export interface Profile {
   nickname: string | null;
   // 마이페이지에 보여주는 한마디 (최대 30자). 없으면 null
   statusMessage: string | null;
+  // 오리 조합 "표정-부리-악세서리" (예: "2-0-5"). 아직 안 골랐으면 null
+  avatar: string | null;
   email: string;
   job: string | null;
   workStyle: string | null;
@@ -40,6 +42,7 @@ export interface ProfileRow {
   name: string;
   nickname: string | null;
   status_message: string | null;
+  avatar: string | null;
   email: string;
   job: string | null;
   work_style: string | null;
@@ -49,7 +52,7 @@ export interface ProfileRow {
 }
 
 const COLUMNS =
-  'id, username, name, nickname, status_message, email, job, work_style, boss_style, marketing_agreed, created_at';
+  'id, username, name, nickname, status_message, avatar, email, job, work_style, boss_style, marketing_agreed, created_at';
 
 export function toProfile(row: ProfileRow): Profile {
   return {
@@ -58,6 +61,7 @@ export function toProfile(row: ProfileRow): Profile {
     name: row.name,
     nickname: row.nickname,
     statusMessage: row.status_message,
+    avatar: row.avatar,
     email: row.email,
     job: row.job,
     workStyle: row.work_style,
@@ -108,6 +112,7 @@ export interface ProfileUpdate {
   name?: string;
   nickname?: string | null;
   statusMessage?: string | null;
+  avatar?: string | null;
   job?: string | null;
   workStyle?: string | null;
   bossStyle?: string | null;
@@ -120,6 +125,7 @@ export async function updateById(id: string, update: ProfileUpdate): Promise<Pro
   if (update.name !== undefined) row.name = update.name;
   if (update.nickname !== undefined) row.nickname = update.nickname;
   if (update.statusMessage !== undefined) row.status_message = update.statusMessage;
+  if (update.avatar !== undefined) row.avatar = update.avatar;
   if (update.job !== undefined) row.job = update.job;
   if (update.workStyle !== undefined) row.work_style = update.workStyle;
   if (update.bossStyle !== undefined) row.boss_style = update.bossStyle;
