@@ -1,5 +1,6 @@
 import { applyAdjust, getTypeName } from '../persona/scoring.js';
 import { getTopRules } from '../persona/topRules.js';
+import { getTraits, getTypeKey } from '../persona/traits.js';
 import type { Answers, Axis, PersonaScores } from '../persona/types.js';
 import type { Example } from './supervisorValidation.js';
 
@@ -51,6 +52,8 @@ export interface SupervisorDetail {
   mode: 'quick' | 'full';
   code: string;
   typeName: string | null;
+  typeKey: string | null;
+  traits: string[];
   scores: Record<Axis, AxisView | null>;
   needsCheck: Axis[];
   topRules: string[];
@@ -74,6 +77,7 @@ export interface SupervisorSummary {
   channel: string;
   code: string;
   typeName: string | null;
+  typeKey: string | null;
   isDefault: boolean;
   createdAt: string;
 }
@@ -112,6 +116,8 @@ export function toDetail(row: SupervisorRow, recentAdjustments: Adjustment[] = [
     mode: row.mode,
     code: persona.code,
     typeName: getTypeName(persona.code)?.typeName ?? null,
+    typeKey: getTypeKey(persona.code),
+    traits: getTraits(persona.code),
     scores,
     needsCheck,
     topRules: getTopRules(persona),
@@ -143,6 +149,7 @@ export function toSummary(row: SupervisorSummaryRow): SupervisorSummary {
     channel: row.channel,
     code,
     typeName: getTypeName(code)?.typeName ?? null,
+    typeKey: getTypeKey(code),
     isDefault: row.is_default,
     createdAt: row.created_at,
   };
