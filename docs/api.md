@@ -220,6 +220,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
     "name": "홍길동",
     "nickname": null,
     "statusMessage": null,
+    "avatar": null,
     "email": "newby@example.com",
     "job": "developer",
     "workStyle": "planner",
@@ -230,6 +231,8 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
   "error": null
 }
 ```
+
+`avatar` 는 사용자가 고른 오리 조합(`"표정-부리-악세서리"` 위치 번호 문자열, 예: `"2-0-5"`)이고, 아직 고르지 않았으면 서버가 기본값을 채우지 않고 `null` 로 내려줍니다. 허용 형식과 수정 방법은 `PATCH /api/me` 를 보세요.
 
 실패 (401)
 
@@ -253,6 +256,7 @@ Invoke-RestMethod "http://localhost:3000/api/auth/me" `
 | nickname | 앞뒤 공백 제거 후 1~20자, 줄바꿈 같은 제어문자 금지. `null` 또는 빈 문자열이면 닉네임을 지웁니다. 중복 가능. 커뮤니티에서 작성자 이름으로 보이고, 없으면 `name` 이 보입니다 |
 | statusMessage | 마이페이지 상태 메시지. 앞뒤 공백 제거 후 1~30자, 줄바꿈 같은 제어문자 금지(닉네임과 같은 규칙). `null` 또는 빈 문자열이면 지웁니다. 중복 가능 |
 | job / workStyle / bossStyle | 문자열 100자 이하. `null` 또는 빈 문자열이면 값을 비웁니다 |
+| avatar | 오리 조합. `"표정-부리-악세서리"` 위치 번호 문자열이고 정규식 `^[0-6]-[0-6]-[0-9]$` 에 맞아야 합니다. 표정 0~6, 부리 0~6, 악세서리 0~9 (예: `"2-0-5"`, 최소 `"0-0-0"`, 최대 `"6-6-9"`). 앞뒤 공백은 제거합니다. `null` 또는 빈 문자열이면 지웁니다. 형식이 틀리거나 범위 밖이면(`"7-0-0"`, `"0-0-10"` 등) 400 |
 | marketingAgreed | boolean |
 
 ```powershell
@@ -262,12 +266,12 @@ Invoke-RestMethod -Method Patch -Uri "http://localhost:3000/api/me" `
   -ContentType "application/json" -Body $body
 ```
 
-성공 (200) — login 의 `user`(`id`, `username`, `name`)에 `nickname`, `statusMessage`(없으면 `null`)가 더해진 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
+성공 (200) — login 의 `user`(`id`, `username`, `name`)에 `nickname`, `statusMessage`, `avatar`(없으면 `null`)가 더해진 모양입니다. 수정된 전체 프로필은 `GET /api/auth/me` 로 확인하세요.
 
 ```json
 {
   "success": true,
-  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비", "nickname": "뉴비", "statusMessage": "오늘도 화이팅" },
+  "data": { "id": "0b6f...", "username": "newby_01", "name": "김뉴비", "nickname": "뉴비", "statusMessage": "오늘도 화이팅", "avatar": "2-0-5" },
   "error": null
 }
 ```

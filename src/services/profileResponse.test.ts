@@ -5,15 +5,15 @@ import type { ProfileRow } from '../repositories/profileRepository.js';
 import { toUpdateResponse } from './profileService.js';
 
 const row: ProfileRow = {
-  id: 'u1', username: 'newby', name: '홍길동', nickname: '하나', status_message: '오늘도 화이팅', email: 'a@b.c',
+  id: 'u1', username: 'newby', name: '홍길동', nickname: '하나', status_message: '오늘도 화이팅', avatar: '2-0-5', email: 'a@b.c',
   job: '개발', work_style: '꼼꼼', boss_style: '친절', marketing_agreed: true, created_at: '2026-12-01T00:00:00Z',
 };
 
 describe('기존 응답 필드 유지', () => {
-  it('GET /api/auth/me: 기존 필드가 그대로 있고 statusMessage 만 더해진다', () => {
+  it('GET /api/auth/me: 기존 필드가 그대로 있고 avatar 가 더해진다', () => {
     const profile = toProfile(row);
     assert.deepEqual(Object.keys(profile).sort(), [
-      'bossStyle', 'createdAt', 'email', 'id', 'job', 'marketingAgreed', 'name', 'nickname', 'statusMessage', 'username', 'workStyle',
+      'avatar', 'bossStyle', 'createdAt', 'email', 'id', 'job', 'marketingAgreed', 'name', 'nickname', 'statusMessage', 'username', 'workStyle',
     ]);
     assert.equal(profile.nickname, '하나');
     assert.equal(profile.statusMessage, '오늘도 화이팅');
@@ -24,7 +24,7 @@ describe('기존 응답 필드 유지', () => {
     assert.equal(toProfile({ ...row, status_message: null }).statusMessage, null);
   });
 
-  it('PATCH /api/me: 기존 4개 필드(id, username, name, nickname)에 statusMessage 만 더해진다', () => {
-    assert.deepEqual(toUpdateResponse(toProfile(row)), { id: 'u1', username: 'newby', name: '홍길동', nickname: '하나', statusMessage: '오늘도 화이팅' });
+  it('PATCH /api/me: 기존 5개 필드(id, username, name, nickname, statusMessage)에 avatar 가 더해진다', () => {
+    assert.deepEqual(toUpdateResponse(toProfile(row)), { id: 'u1', username: 'newby', name: '홍길동', nickname: '하나', statusMessage: '오늘도 화이팅', avatar: '2-0-5' });
   });
 });

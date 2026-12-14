@@ -1,4 +1,5 @@
 import { AppError } from '../lib/AppError.js';
+import { AVATAR_FORMAT_HINT, AVATAR_PATTERN } from './avatar.js';
 
 export interface SignupInput {
   name: string;
@@ -69,6 +70,16 @@ export function validateNickname(value: unknown): string | null {
 
 export function validateStatusMessage(value: unknown): string | null {
   return validateShortText(value, '상태 메시지', '상태 메시지는', STATUS_MESSAGE_MAX);
+}
+
+// 오리 조합. null 이나 빈 문자열(공백만 있어도)이면 값을 비운다. 그 밖에는 "표정-부리-악세서리" 형식이어야 한다.
+export function validateAvatar(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') invalid(`avatar 값이 올바르지 않아요. ${AVATAR_FORMAT_HINT}`);
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  if (!AVATAR_PATTERN.test(trimmed)) invalid(`avatar 값이 올바르지 않아요. ${AVATAR_FORMAT_HINT}`);
+  return trimmed;
 }
 
 export function validateUsername(value: unknown): string {
@@ -150,13 +161,14 @@ export interface ProfileUpdateInput {
   name?: string;
   nickname?: string | null;
   statusMessage?: string | null;
+  avatar?: string | null;
   job?: string | null;
   workStyle?: string | null;
   bossStyle?: string | null;
   marketingAgreed?: boolean;
 }
 
-export const PROFILE_UPDATABLE_FIELDS = ['name', 'nickname', 'statusMessage', 'job', 'workStyle', 'bossStyle', 'marketingAgreed'] as const;
+export const PROFILE_UPDATABLE_FIELDS = ['name', 'nickname', 'statusMessage', 'avatar', 'job', 'workStyle', 'bossStyle', 'marketingAgreed'] as const;
 
 export function validateProfileUpdate(body: unknown): ProfileUpdateInput {
   const b = asObject(body);
@@ -184,6 +196,8 @@ export function validateProfileUpdate(body: unknown): ProfileUpdateInput {
 
   if ('nickname' in b) update.nickname = validateNickname(b.nickname);
   if ('statusMessage' in b) update.statusMessage = validateStatusMessage(b.statusMessage);
+
+  if ('avatar' in b) update.avatar = validateAvatar(b.avatar);
 
   // 선택 항목은 null(또는 빈 문자열)로 보내면 값을 비운다.
   if ('job' in b) update.job = optionalAnswer(b.job, '직무');
