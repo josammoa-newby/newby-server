@@ -631,6 +631,37 @@ Invoke-RestMethod -Method Patch -Uri "http://localhost:3000/api/supervisors/$id"
 
 실패 (404) — `SUPERVISOR_NOT_FOUND` (위와 같은 응답)
 
+
+## DELETE /api/supervisors/:id
+
+내 상사를 삭제합니다. `Authorization: Bearer <accessToken>` 헤더가 필요하고, 분당 20회까지 호출할 수 있습니다(넘으면 429).
+
+```powershell
+Invoke-RestMethod -Method Delete -Uri "http://localhost:3000/api/supervisors/$id" `
+  -Headers @{ Authorization = "Bearer $token" }
+```
+
+성공 (200)
+
+```json
+{ "success": true, "data": { "id": "5b1c..." }, "error": null }
+```
+
+- 삭제한 상사가 기본 상사(`isDefault: true`)였고 다른 상사가 남아 있으면, 남은 상사 중 가장 최근에 만든 상사가 새 기본 상사가 됩니다. 남은 상사가 없으면 기본 상사 없이 끝납니다. 기본이 아닌 상사를 지울 때는 기본 상사가 바뀌지 않습니다.
+- 새 기본 상사는 삭제 뒤에 올립니다. 드물게 승격이 실패하면 삭제는 그대로 완료되고 기본 상사가 없는 상태로 남을 수 있습니다. `GET /api/supervisors` 의 `isDefault` 로 확인하세요.
+- 이 상사로 만든 AI 상담 세션과 메시지는 지워지지 않고 유지됩니다. 세션의 `supervisorId` 만 `null` 이 됩니다.
+- 이 상사에 대한 피드백(`persona_feedback`)과 학습 메모는 상사와 함께 삭제됩니다.
+
+실패 (404) — 없는 id, 남의 상사, 이미 삭제된 id, 잘못된 id 형식은 모두 같은 응답입니다. (`GET`, `PATCH` 와 동일)
+
+```json
+{
+  "success": false,
+  "data": null,
+  "error": { "code": "SUPERVISOR_NOT_FOUND", "message": "상사 정보를 찾을 수 없어요" }
+}
+```
+
 ## POST /api/sessions
 
 내 상사와의 AI 상담 세션을 만들고, AI 첫 인사 메시지를 함께 돌려줍니다. `Authorization: Bearer <accessToken>` 헤더가 필요합니다.

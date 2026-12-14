@@ -123,3 +123,39 @@ export async function updateOwned(
   if (error) throw error;
   return data;
 }
+
+// 내 상사를 지운다. 지운 행의 기본 상사 여부를 돌려주고, 내 상사가 아니면 null.
+// 연결된 데이터는 FK 규칙을 따른다: persona_feedback 은 cascade, ai_sessions.supervisor_id 는 set null.
+export async function deleteOwned(userId: string, id: string): Promise<{ wasDefault: boolean } | null> {
+  const { data, error } = await supabase
+    .from('supervisor_profile')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId)
+    .select('is_default')
+    .maybeSingle<{ is_default: boolean }>();
+  if (error) throw error;
+  return data ? { wasDefault: data.is_default } : null;
+}
+
+// 남은 상사 중 가장 최근에 만든 상사를 기본 상사로 올린다. 남은 상사가 없으면 false.
+// 그 사이 다른 기본 상사가 생겼다면(부분 유니크 인덱스 위반) 이미 기본이 있는 것이므로 그대로 둔다.
+export async function promoteLatest(userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('supervisor_profile')
+    .select('id')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle<{ id: string }>();
+  if (error) throw error;
+  if (!data) return false;
+
+  const { error: updateError } = await supabase
+    .from('supervisor_profile')
+    .update({ is_default: true })
+    .eq('id', data.id)
+    .eq('user_id', userId);
+  if (updateError && updateError.code !== '23505') throw updateError;
+  return !updateError;
+}
