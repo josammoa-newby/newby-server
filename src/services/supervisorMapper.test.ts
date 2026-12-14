@@ -104,6 +104,7 @@ describe('toSummary', () => {
       'isDefault',
       'nickname',
       'position',
+      'typeKey',
       'typeName',
     ]);
     assert.equal(summary.code, 'DCRT');
@@ -112,5 +113,53 @@ describe('toSummary', () => {
 
   it('보정이 있으면 보정된 코드를 쓴다', () => {
     assert.equal(toSummary({ ...row(CONSISTENT), score_adjust: { directness: -200 } }).code, 'ICRT');
+  });
+});
+
+describe('traits / typeKey', () => {
+  it('상세 응답: DCRT 는 의도한 3줄과 typeKey DC', () => {
+    const detail = toDetail(row(CONSISTENT));
+    assert.deepEqual(detail.traits, [
+      '고칠 점은 그 자리에서 바로 말해요',
+      '일을 맡긴 뒤에도 중간중간 확인해요',
+      '보고는 결론부터 듣고 싶어 해요',
+    ]);
+    assert.equal(detail.typeKey, 'DC');
+    assert.equal(detail.typeName, '레이더형 팀장');
+  });
+
+  it('보정된 code 로 바뀌면 traits 와 typeKey 도 바뀐다', () => {
+    const detail = toDetail({ ...row(CONSISTENT), score_adjust: { directness: -200, reporting: -200 } });
+    assert.equal(detail.code, 'ICPT');
+    assert.deepEqual(detail.traits, [
+      '고칠 점은 돌려서 은근히 말해요',
+      '일을 맡긴 뒤에도 중간중간 확인해요',
+      '보고는 과정부터 차근차근 듣고 싶어 해요',
+    ]);
+    assert.equal(detail.typeKey, 'IC');
+  });
+
+  it("'?' 가 있는 code: 줄 생략, typeKey null", () => {
+    const base = row(CONSISTENT);
+    const broken = { ...base, scores: { ...base.scores, code: '?CRT' } };
+    const detail = toDetail(broken);
+    assert.equal(detail.typeKey, null);
+    assert.equal(detail.typeName, null);
+    assert.equal(detail.traits.length, 2);
+    assert.ok(!detail.traits.includes('고칠 점은 그 자리에서 바로 말해요'));
+  });
+
+  it('목록 요약에는 typeKey 만 있고 traits 는 없다', () => {
+    const summary = toSummary(row(CONSISTENT));
+    assert.equal(summary.typeKey, 'DC');
+    assert.ok(!('traits' in summary));
+    assert.equal(toSummary({ ...row(CONSISTENT), score_adjust: { control: -200 } }).typeKey, 'DA');
+  });
+
+  it('회귀: topRules 는 그대로 AI 규칙 문장이고 traits 와 다르다', () => {
+    const detail = toDetail(row(CONSISTENT));
+    assert.equal(detail.topRules.length, 3);
+    assert.ok(detail.topRules[0].startsWith('말을 돌리지 않는다.'));
+    for (const t of detail.traits) assert.ok(!detail.topRules.includes(t));
   });
 });
